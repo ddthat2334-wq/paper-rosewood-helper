@@ -1,6 +1,8 @@
 /* Paper Rosewood 도우미 (루미버스 확장 프로그램, 화면 쪽 코드만 있음)
    - 입력한 글자 수와 별표(*) 단추, AI 답변 글자 수와 날짜
    - 새 응답을 만들기 전에 확인 창: 리롤 아이콘, 옆으로 밀기, 길게 누르기, + 메뉴의 재생성
+   - 이어쓰기 전에 고르는 창: 마지막 답변 끝에 붙일지, 새 답변으로 이어 갈지
+   - 토큰 영수증 확장의 화면에서 모델 이름을 짧게 보임(그 확장의 파일, 계산, 설정은 건드리지 않음)
    - 전체 턴수와 모델 이름을 테마에 정확하게 알려 줌
    권한을 쓰지 않고, 아무것도 밖으로 보내지 않으며, 대화 글을 저장하지 않음 */
 
@@ -8,6 +10,8 @@ const FLAG = 'data-paper-ext';
 const CARD = ':is([data-component="MinimalMessage"],[data-component="BubbleMessage"])';
 const NEXT = '[data-component="SwipeControls"] button[class*="_next_"]';
 const REGEN = '[data-composer-action="regen"] > button';
+const CONT = '[data-composer-action="continue"] > button';
+const SEND = '[data-component="InputArea"] [class*="_sendBtn_"]:not([class*="_sendBtnStop_"])';
 const MONTH = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 /* ---------- 글자 세기 ---------- */
@@ -54,6 +58,25 @@ export function splitName(name) {
   return { model: text.slice(text.lastIndexOf('/') + 1).trim(), provider: text.slice(0, first).trim() };
 }
 
+const WORDS = { gpt: 'GPT', chatgpt: 'ChatGPT', glm: 'GLM', oss: 'OSS', deepseek: 'DeepSeek', minimax: 'MiniMax', vl: 'VL', it: 'IT', ai: 'AI', hd: 'HD', moe: 'MoE' };
+/** "openrouter · google/gemini-3.8-flash" → "Gemini 3.8 Flash". 읽을 수 없는 이름이면 받은 그대로 */
+export function shortModel(name) {
+  const text = (name || '').trim();
+  const words = text.slice(text.lastIndexOf('/') + 1)
+    .replace(/[-@](?:20\d\d-?[01]\d-?[0-3]\d)(?=$|[-:@])/, '') // 모델 이름 끝에 붙는 날짜
+    .split(/[-_:@\s]+/).filter(Boolean);
+  const out = [];
+  for (let i = 0; i < words.length; i++) {
+    let word = words[i];
+    // claude-opus-4-6 처럼 줄표로 적은 판 번호는 4.6으로
+    if (/^\d{1,2}$/.test(word) && /^\d{1,2}$/.test(words[i + 1] || '')) word += `.${words[++i]}`;
+    else if (/^\d+(?:\.\d+)?[bkm]$/i.test(word)) word = word.toUpperCase();
+    else word = WORDS[word.toLowerCase()] || word[0].toUpperCase() + word.slice(1);
+    out.push(word);
+  }
+  return out.join(' ') || text;
+}
+
 const cssText = (s) => `"${s.replace(/["\\\n\r\f]/g, (c) => `\\${c.codePointAt(0).toString(16)} `)}"`;
 
 const STYLE = `
@@ -76,9 +99,17 @@ dialog.paper-ext-ask[open]{display:grid;place-items:center;background:var(--p-sc
 .paper-ext-ask-row button{flex:1 1 0;height:42px;margin:0;padding:0;border:0;border-radius:12px;font:500 14.5px/20px var(--p-ui,var(--lumiverse-font-family,inherit));cursor:pointer;-webkit-tap-highlight-color:transparent}
 .paper-ext-ask-row [data-no]{background:var(--p-ask-no,color-mix(in srgb,var(--lumiverse-text) 9%,transparent));color:var(--p-ink,var(--lumiverse-text))}
 .paper-ext-ask-row [data-yes]{background:var(--p-ask-yes,var(--lumiverse-primary));color:#fff}
-.paper-ext-ask-row button:active{filter:brightness(.94)}
+.paper-ext-ask-row button:active,.paper-ext-ask-pick button:active{filter:brightness(.94)}
+.paper-ext-ask-pick{display:flex;flex-direction:column;gap:9px}
+.paper-ext-ask-pick button{box-sizing:border-box;width:100%;min-height:62px;margin:0;padding:10px 15px 11px;border:0;border-radius:13px;background:var(--p-ask-no,color-mix(in srgb,var(--lumiverse-text) 9%,transparent));color:var(--p-ink,var(--lumiverse-text));font:500 14.5px/20px var(--p-ui,var(--lumiverse-font-family,inherit));text-align:left;cursor:pointer;-webkit-tap-highlight-color:transparent}
+.paper-ext-ask-pick small{display:block;margin-top:2px;font-size:12px;line-height:17px;font-weight:400;color:var(--p-muted-ui,var(--lumiverse-text-muted))}
+.paper-ext-ask-pick .paper-ext-first{background:var(--p-ask-yes,var(--lumiverse-primary));color:#fff}
+.paper-ext-ask-pick .paper-ext-first small{color:rgba(255,255,255,.86)}
+.paper-ext-ask-pick [data-no]{min-height:40px;margin-bottom:-8px;padding:0;background:none;color:var(--p-muted-ui,var(--lumiverse-text-muted));text-align:center}
+.paper-ext-ask-title-only{margin-bottom:16px}
 `;
 const REROLL = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8M21 3v5h-5M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16M8 16H3v5"/></svg>';
+const ARROW = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 12h15M13 5.5l6.5 6.5-6.5 6.5"/></svg>';
 
 export function setup(ctx) {
   const doc = document;
@@ -240,9 +271,24 @@ export function setup(ctx) {
   };
   const rows = new WeakMap(); // 메시지 → { el, len, date, at, long }
   const dirty = new WeakSet();
+  // 이야기 본문만 셈: 문단, 인용, 목록, 제목. 상태창처럼 접히는 칸, 꾸민 상자, 표, 코드는 펼치든 접든 빼고,
+  // 번역을 보는 동안 원문이 감춰져 있어도 원문 글자 수가 그대로 남게 화면에 보이는지는 따지지 않음
+  const STORY = '[class*="_prose_"] > :is(p,ul,ol,blockquote,h1,h2,h3,h4,h5,h6)';
+  const ASIDE = 'details,table,pre,style,script,button,[class^="ptx-"],[class*=" ptx-"]';
+  const plain = (el) => {
+    let from = el;
+    if (el.querySelector(ASIDE)) {
+      from = el.cloneNode(true);
+      for (const x of from.querySelectorAll(ASIDE)) x.remove();
+    }
+    return from.textContent.replace(/[ \t]*\n\s*/g, '').replace(/ {2,}/g, ' ').trim();
+  };
   const lengthOf = (card) => {
     const body = card.querySelector('[data-component="MessageContent"]');
-    return body ? countChars(body.innerText.replace(/\n/g, '')) : 0;
+    if (!body) return 0;
+    const story = [...body.querySelectorAll(STORY)].filter((el) => !el.closest(ASIDE));
+    // 글 전체를 상자 하나로 감싼 답변이면 문단을 따로 찾을 수 없으므로 접히는 칸과 표, 코드만 빼고 셈
+    return (story.length ? story : [body]).reduce((sum, el) => sum + countChars(plain(el)), 0);
   };
   function createRow() {
     const el = make('div', 'paper-ext-meta');
@@ -303,6 +349,39 @@ export function setup(ctx) {
     }
   }
 
+  /* ---------- 토큰 영수증 확장: 긴 모델 이름을 짧게 ---------- */
+  // 원래 글은 그대로 두고 짧은 이름을 옆에 적어 두기만 함. 보이는 일은 테마가 맡음
+  const BILL = '#mari-token-receipt,#lv-usage-panel';
+  const nameRow = (el, name) => {
+    const short = shortModel(name);
+    if (el.dataset.paperModel !== short) el.dataset.paperModel = short;
+  };
+  function tidyBill() {
+    const title = doc.querySelector('#mari-token-receipt .tr-title');
+    if (title) {
+      nameRow(title, title.textContent.split(' · ').at(-1));
+      // 캐시 쓰기가 0이면 접힌 영수증에서는 그 줄을 비워 둠
+      const written = title.parentElement.querySelectorAll('.tr-usage')[2];
+      if (written) written.toggleAttribute('data-paper-zero', /^0(?!\d)/.test(written.querySelector('.tr-tokens')?.textContent.trim() || ''));
+    }
+    const panel = doc.getElementById('lv-usage-panel');
+    if (!panel) return;
+    const options = [...panel.querySelectorAll('select[data-hub="model"] option')];
+    const seen = new Map();
+    for (const o of options) seen.set(shortModel(o.value.split('::').at(-1)), (seen.get(shortModel(o.value.split('::').at(-1))) || 0) + 1);
+    for (const o of options) {
+      const [provider, ...rest] = o.value.split('::');
+      if (!rest.length) continue;
+      const short = shortModel(rest.join('::'));
+      const label = seen.get(short) > 1 ? `${short} (${provider})` : short;
+      if (o.getAttribute('label') !== label) o.setAttribute('label', label);
+    }
+    for (const p of panel.querySelectorAll('[data-hub="basis"] > p')) {
+      const m = /^[^\s:]+::(\S+): /.exec(p.textContent);
+      if (m) nameRow(p, m[1]);
+    }
+  }
+
   let lastSync = 0;
   let waiting = false;
   function sync() {
@@ -312,6 +391,7 @@ export function setup(ctx) {
     syncMessages();
     readTurns();
     readTools();
+    tidyBill();
     pushValues();
   }
   const schedule = () => {
@@ -324,9 +404,11 @@ export function setup(ctx) {
   const ours = (node) => (node.nodeType === 1 ? node : node.parentElement)?.closest('.paper-ext-meta,.paper-ext-tools');
   const observer = new MutationObserver((records) => {
     let relevant = false;
+    let bill = false;
     for (const record of records) {
       const el = record.target.nodeType === 1 ? record.target : record.target.parentElement;
       if (!el || ours(el)) continue;
+      if (el.closest(BILL)) { bill = true; continue; }
       if (el.closest('[data-component="InputArea"]')) {
         // 글자를 칠 때마다 바뀌는 곳. 단추가 생기거나 없어질 때만 봄
         if (record.type === 'childList' && el.closest('[data-spindle-mount="chat_input_tools_right"]')) relevant = true;
@@ -338,6 +420,7 @@ export function setup(ctx) {
       const card = el.closest(CARD);
       if (card && !el.closest('[data-spindle-mount],[data-component="SwipeControls"]')) dirty.add(card);
     }
+    if (bill) tidyBill(); // 긴 이름이 잠깐 보이지 않게 바로
     if (relevant) schedule();
   });
   observer.observe(doc.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['data-part', 'data-message-id', 'disabled'] });
@@ -384,11 +467,11 @@ export function setup(ctx) {
     if (ask) { e.stopImmediatePropagation(); closeAsk(true); }
   }, true);
 
-  function openAsk(message, run) {
+  /** inner: 창에 넣을 내용. 단추에 data-pick="n"이 있으면 그 번호의 일을, data-no면 취소를 함 */
+  function showAsk(label, inner, runs) {
     if (ask) return;
-    const dialog = make('dialog', 'paper-ext-ask', { 'aria-label': '응답을 재생성하시겠습니까?' });
-    dialog.innerHTML = `<div class="paper-ext-ask-box"><span class="paper-ext-ask-icon">${REROLL}</span><b>응답을 재생성하시겠습니까?</b><p></p><div class="paper-ext-ask-row"><button type="button" data-no>취소</button><button type="button" data-yes>확인</button></div></div>`;
-    dialog.querySelector('p').textContent = message;
+    const dialog = make('dialog', 'paper-ext-ask', { 'aria-label': label });
+    dialog.innerHTML = `<div class="paper-ext-ask-box">${inner}</div>`;
     dialog.tabIndex = -1;
     const born = performance.now();
     const from = lastTap && born - lastTap.at < 1000 ? lastTap : null;
@@ -398,9 +481,10 @@ export function setup(ctx) {
       // 창을 부른 그 손가락이 떨어지며 생기는 눌림은 무시
       const age = performance.now() - born;
       if (age < 350) return;
-      // 화살표를 빠르게 여러 번 누르던 손이 마침 그 자리에 뜬 "확인"까지 누르지 않게, 1초 동안은 같은 자리의 눌림을 무시
+      // 화살표를 빠르게 여러 번 누르던 손이 마침 그 자리에 뜬 단추까지 누르지 않게, 1초 동안은 같은 자리의 눌림을 무시
       if (age < 1000 && from && Math.hypot(e.clientX - from.x, e.clientY - from.y) < 40) return;
-      if (e.target.closest('[data-yes]')) { closeAsk(); run(); }
+      const pick = e.target.closest('[data-pick]');
+      if (pick) { closeAsk(); runs[Number(pick.dataset.pick)]?.(); }
       else if (e.target.closest('[data-no]') || !e.target.closest('.paper-ext-ask-box')) closeAsk();
     });
     ask = { dialog, token, chat: ctx.getActiveChat().chatId, back: doc.activeElement instanceof HTMLTextAreaElement ? doc.activeElement : null };
@@ -408,6 +492,52 @@ export function setup(ctx) {
     dialog.showModal();
     dialog.focus({ preventScroll: true });
     try { history.pushState({ ...(history.state || {}), paperAsk: token }, ''); } catch { /* 뒤로 가기로만 못 닫음 */ }
+  }
+  const openAsk = (message, run) => showAsk('응답을 재생성하시겠습니까?', `<span class="paper-ext-ask-icon">${REROLL}</span><b>응답을 재생성하시겠습니까?</b><p>${message}</p><div class="paper-ext-ask-row"><button type="button" data-no>취소</button><button type="button" data-yes data-pick="0">확인</button></div>`, [run]);
+
+  /* ---------- 이어쓰기 전에 고르기 ---------- */
+  const sendButton = () => {
+    const button = doc.querySelector(SEND);
+    return button && !button.disabled ? button : null;
+  };
+  /** 입력창에 쓴 글이나 붙인 파일이 없어서, 보내기 단추가 "새 답변 받기"로만 움직이는가 */
+  const boxEmpty = () => {
+    const area = inputArea();
+    const ta = textarea();
+    return !!ta && !ta.value.trim() && !area.querySelector('[class*="_attachmentStrip_"]');
+  };
+  const isGemini = () => {
+    const active = ctx.state.get('connections.active');
+    return /gemini/i.test(active?.model || '') || /^google/i.test(active?.provider || '');
+  };
+  /** 창을 띄우면 true. 메시지가 없는 채팅에서는 고를 것이 없으므로 false(앱이 하던 대로) */
+  function askContinue() {
+    const last = ctx.messages.getRecent(1).at(-1);
+    if (!last) return false;
+    const mine = last.is_user === true;
+    const empty = boxEmpty();
+    const same = () => ctx.messages.getLatestMessageId() === last.id;
+    const gemini = isGemini();
+    const app = () => { const b = doc.querySelector(CONT); if (b && same()) press(b); };
+    const send = () => { const b = sendButton(); if (b && same() && boxEmpty()) press(b); };
+    const picks = [];
+    if (mine) {
+      // 마지막이 내 글이면 앱의 이어쓰기도 이어 붙이지 않고 새 답변을 만듦
+      picks.push({ name: '내 글에 답변 받기', about: '이어 붙일 답변이 없어서, 새 답변을 써요.', run: empty && sendButton() ? send : app });
+    } else {
+      picks.push({
+        name: '마지막 답변에 이어 붙이기',
+        about: '새 답변을 만들지 않고 그 끝에 이어 써요.',
+        warn: gemini ? 'Gemini 모델은 이 방식을 거절해 오류가 날 수 있어요.' : '',
+        run: app,
+      });
+      if (empty && sendButton()) picks.push({ name: '새 답변으로 이어 가기', about: '다음 이야기를 새 답변에 써요.', run: send });
+      if (gemini) picks.reverse();
+    }
+    const rows = picks.map((p, i) => `<button type="button" data-pick="${i}"${i ? '' : ' class="paper-ext-first"'}>${p.name}<small>${p.about}${p.warn ? `<br>${p.warn}` : ''}</small></button>`).join('');
+    const note = empty ? '' : '<p>입력창에 쓴 글은 보내지 않고 그대로 둬요.</p>';
+    showAsk('어떻게 이어서 쓸까요?', `<span class="paper-ext-ask-icon">${ARROW}</span><b${note ? '' : ' class="paper-ext-ask-title-only"'}>어떻게 이어서 쓸까요?</b>${note}<div class="paper-ext-ask-pick">${rows}<button type="button" data-no>취소</button></div>`, picks.map((p) => p.run));
+    return true;
   }
 
   const askNew = (id) => openAsk('현재 모델로 새로운 응답을 생성합니다.', () => {
@@ -445,7 +575,9 @@ export function setup(ctx) {
   on(window, 'pointercancel', endHold, true);
 
   on(window, 'click', (e) => {
-    if (skip || appAsks) return;
+    if (skip) return;
+    if (e.target instanceof Element && e.target.closest(CONT)) { if (askContinue()) stop(e); return; }
+    if (appAsks) return;
     const next = nextOf(e);
     if (next) {
       if (hold.fired) { hold.fired = false; stop(e); return; }
@@ -516,6 +648,9 @@ export function setup(ctx) {
     html.removeAttribute(FLAG);
     for (const el of doc.querySelectorAll('.paper-ext-meta,.paper-ext-tools')) el.remove();
     for (const el of doc.querySelectorAll('[data-paper-swipe]')) el.removeAttribute('data-paper-swipe');
+    for (const el of doc.querySelectorAll('[data-paper-model]')) el.removeAttribute('data-paper-model');
+    for (const el of doc.querySelectorAll('[data-paper-zero]')) el.removeAttribute('data-paper-zero');
+    for (const el of doc.querySelectorAll('#lv-usage-panel select[data-hub="model"] option[label]')) el.removeAttribute('label');
     const ia = inputArea();
     if (ia) for (const name of Object.keys(values)) ia.style.removeProperty(name);
   };
