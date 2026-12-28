@@ -31,13 +31,23 @@ export function countChars(text) {
   }
 }
 
-/** 커서 앞에 있는 별표가 홀수 개면, 별표로 연 서술을 아직 닫지 않은 것. \* 는 글자 그대로의 별표라서 세지 않음 */
+/** 커서 자리의 별표가 아직 닫히지 않았는가. \* 는 글자 그대로의 별표라서 세지 않음.
+    커서 앞의 별표가 홀수 개여도, 커서 뒤에 그 짝이 있으면 닫힌 것 */
 export function starOpen(text, caret) {
-  let open = false;
-  for (let i = text.indexOf('*'); i !== -1 && i < caret; i = text.indexOf('*', i + 1)) {
-    if (text[i - 1] !== '\\') open = !open;
+  let before = 0;
+  let total = 0;
+  let next = -1; // 커서 뒤의 첫 별표
+  for (let i = text.indexOf('*'); i !== -1; i = text.indexOf('*', i + 1)) {
+    if (text[i - 1] === '\\') continue;
+    total++;
+    if (i < caret) before++;
+    else if (next === -1) next = i;
   }
-  return open;
+  if (before % 2 === 0) return false;
+  if (next === -1) return true;
+  if (total % 2 === 0) return false;
+  // 짝 없는 별표가 하나 있음. 뒤의 별표가 새 서술을 여는 모양(앞은 빈칸, 뒤는 글자)이면 지금 자리가 열린 것
+  return /\s/.test(text[next - 1]) && /\S/.test(text[next + 1] || '');
 }
 
 const two = (n) => String(n).padStart(2, '0');
