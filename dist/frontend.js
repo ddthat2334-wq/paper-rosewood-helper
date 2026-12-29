@@ -93,6 +93,11 @@ export function shortModel(name) {
 const cssText = (s) => `"${s.replace(/["\\\n\r\f]/g, (c) => `\\${c.codePointAt(0).toString(16)} `)}"`;
 
 const STYLE = `
+/* 포켓 휴대폰 안의 글: 손가락으로 길게 눌러 고를 수 있게(루미버스가 떠 있는 창 전체에서 막아 둠). 단추, 홈 화면, 끌어 옮기는 곳은 그대로 */
+@media (pointer:coarse){
+.lumiphone-widget-root .lumiphone-app-view:not(.lp-launcher){-webkit-user-select:text;user-select:text}
+.lumiphone-widget-root .lumiphone-app-view :is(button,summary,select,label,[role="button"],[role="tab"],[role="switch"],[role="slider"],.lp-avatar,.lp-nav-subtitle){-webkit-user-select:none;user-select:none}
+}
 .paper-ext-tools{display:inline-flex;align-items:center;white-space:nowrap}
 .paper-ext-count{font-size:11px;color:var(--lumiverse-text-muted);margin-right:4px}
 .paper-ext-star{display:grid;place-items:center;width:36px;height:36px;margin:0;padding:0;border:0;border-radius:10px;background:none;color:var(--lumiverse-text-muted);font-size:18px;line-height:1;cursor:pointer}
@@ -579,6 +584,33 @@ export function setup(ctx) {
     }, { capture: true, passive: true });
   };
   keepPlace();
+
+  /* ---------- 포켓에서 글자 고르기 ---------- */
+  // 루미버스는 떠 있는 창(포켓 휴대폰) 안을 길게 누르면 늘 "위젯 숨기기" 메뉴를 띄우고, 폰이 띄우려던 복사, 붙여넣기 막대를 막음.
+  // 글 쓰는 칸이나 글자 위를 누른 것이면 그 신호가 루미버스의 창까지 올라가지 않게 해서 폰의 막대가 뜨게 함.
+  // 빈 곳이나 떠 있는 포켓 아이콘을 길게 누르면 원래 메뉴가 그대로 뜨고, 포켓 안의 다른 처리도 건드리지 않음
+  const FIELD = 'textarea,[contenteditable]:not([contenteditable="false"]),input:not([type="checkbox"],[type="radio"],[type="range"],[type="color"],[type="button"],[type="submit"],[type="reset"],[type="file"],[type="image"])';
+  const overText = (el, x, y) => {
+    if (getComputedStyle(el).userSelect === 'none') return false;
+    const picked = doc.getSelection();
+    if (picked && !picked.isCollapsed && picked.rangeCount && picked.getRangeAt(0).intersectsNode(el)) return true;
+    const range = doc.createRange();
+    for (const node of el.childNodes) {
+      if (node.nodeType !== 3 || !node.data.trim()) continue;
+      range.selectNodeContents(node);
+      for (const r of range.getClientRects()) if (x >= r.left - 6 && x <= r.right + 6 && y >= r.top - 6 && y <= r.bottom + 6) return true;
+    }
+    return false;
+  };
+  on(window, 'contextmenu', (e) => {
+    const el = e.target instanceof Element ? e.target : null;
+    const phone = el?.closest('.lumiphone-widget-root');
+    if (!phone || el.closest('.lumiphone-launcher')) return;
+    if (!el.closest(FIELD) && !overText(el, e.clientX, e.clientY)) return;
+    const keep = (ev) => ev.stopPropagation();
+    phone.addEventListener('contextmenu', keep, { once: true });
+    setTimeout(() => phone.removeEventListener('contextmenu', keep), 0);
+  }, true);
 
   /* ---------- 새 응답을 만들기 전에 확인 ---------- */
   let appAsks = false; // 앱의 "재생성 피드백"이 켜져 있으면 앱이 스스로 물어보므로 여기서는 묻지 않음
