@@ -92,6 +92,51 @@ export function shortModel(name) {
   return out.join(' ') || text;
 }
 
+/* ---------- 토큰 영수증: 실제로 나간 돈과 정가 ---------- */
+// OpenRouter 정가(Standard, 100만 토큰당 달러): [이때까지, 입력, 캐시 읽기, 출력]. 2026-12-30에 확인
+// 값이 오르는 날은 구글의 하루가 시작되는 때(UTC 8시)로 잡음. 그 무렵의 답에 없는 할인이 보이지 않게 늦은 쪽을 고름
+const LIST_PRICES = {
+  'gemini-4-carbon': [[Date.UTC(2026, 11, 1, 8), 2, 0.1, 10], [Infinity, 4, 0.2, 20]],
+  'gemini-4-neon': [[Infinity, 3, 0.15, 15]],
+  'gemini-4-hydrogen': [[Infinity, 1.5, 0.075, 7.5]],
+  'gemini-3.8-flash': [[Date.UTC(2027, 0, 1, 8), 0.75, 0.075, 3.75], [Infinity, 1.5, 0.15, 7.5]],
+};
+LIST_PRICES['gemini-4-argon'] = LIST_PRICES['gemini-4-carbon'];
+LIST_PRICES['gemini-3.7-flash'] = LIST_PRICES['gemini-3.6-flash'] = LIST_PRICES['gemini-3.8-flash'];
+const amount = (v) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0);
+
+/** 이 답을 정가로 받았다면 나갔을 달러. 정가를 모르는 모델이면 0 */
+export function listPrice(model, at, usage) {
+  const id = /^google\/([\w.-]+?)(?:-20\d{6})?(?::[\w-]+)?$/.exec(model || '')?.[1];
+  const rate = Object.hasOwn(LIST_PRICES, id || '') && LIST_PRICES[id].find(([until]) => at < until);
+  const details = usage?.provider_raw?.prompt_tokens_details || {};
+  // 캐시 쓰기에 따로 값이 붙는 답은 정가를 정확히 셀 수 없으므로 모르는 것으로 침
+  if (!rate || amount(details.cache_write_tokens)) return 0;
+  const cached = Math.min(amount(details.cached_tokens), amount(usage.prompt_tokens));
+  return ((amount(usage.prompt_tokens) - cached) * rate[1] + cached * rate[2] + amount(usage.completion_tokens) * rate[3]) / 1e6;
+}
+
+/** 메시지에 저장된 실제 비용. 저장되지 않았거나 정가를 모르면 null. list는 정가보다 싸게 나갔을 때만 들어감 */
+export function chargeOf(message) {
+  const extra = message?.extra && typeof message.extra === 'object' ? message.extra : {};
+  const swipe = Number.isInteger(message?.swipe_id) && message.swipe_id >= 0 ? message.swipe_id : 0;
+  const shown = (name) => (Array.isArray(extra[`${name}BySwipe`]) ? extra[`${name}BySwipe`][swipe] : extra[name]) || {};
+  const usage = shown('usage');
+  const made = shown('generationMetrics');
+  const raw = usage.provider_raw || {};
+  // 내 구글 키를 이어 쓰는 연결(BYOK)이면 저장된 값이 수수료뿐이라 쓰지 않음
+  const paid = made.provider === 'openrouter' && raw.is_byok !== true ? amount(raw.cost) : 0;
+  const at = message?.swipe_dates?.[swipe] ?? message?.send_date;
+  if (!paid || !amount(at)) return null;
+  const list = listPrice(made.model, at < 1e12 ? at * 1000 : at, usage);
+  if (!list) return null;
+  // 도구를 쓴 답은 모델을 여러 번 부르는데, 루미버스는 마지막 요청의 토큰과 비용만 저장함. 생각 묶음의 번호가 되풀이되면 그런 답
+  const steps = (shown('reasoningCarrier').details || []).filter((d) => Number.isInteger(d?.index)).map((d) => `${d.type}:${d.index}`);
+  return { paid, list: paid < list * 0.99 ? list : 0, input: usage.prompt_tokens, output: usage.completion_tokens, again: new Set(steps).size < steps.length };
+}
+const usdText = (v) => `USD ${v.toFixed(v < 0.01 ? 6 : 4)}`;
+export const wonText = (v) => `₩${v.toLocaleString('ko-KR', { minimumFractionDigits: v < 1 ? 4 : v < 1000 ? 2 : 0, maximumFractionDigits: v < 1 ? 4 : v < 1000 ? 2 : 0 })}`;
+
 const cssText = (s) => `"${s.replace(/["\\\n\r\f]/g, (c) => `\\${c.codePointAt(0).toString(16)} `)}"`;
 
 /* ---------- 색 계산(포켓의 색 고르는 창) ---------- */
@@ -156,6 +201,19 @@ html[data-paper-pick] :is(.lp-bubble[data-paper-pick-box] .lp-bubble-time,.lp-so
 .paper-ext-town:active{background:var(--p-blush-soft,transparent)}
 .paper-ext-meta{display:inline-flex;align-items:center;gap:8px;font-size:11px;color:var(--lumiverse-text-muted)}
 .paper-ext-meta button{margin:0;padding:6px 0;border:0;background:none;color:inherit;font:inherit;cursor:pointer}
+/* 토큰 영수증: 실제로 나간 돈을 크게, 정가에는 줄을 그어 그 왼쪽에. 영수증이 적은 예상액은 지우지 않고 가리기만 함 */
+html body #mari-token-receipt[id] :is(.tr-total[data-paper-pay] > span:last-child,.tr-row[data-paper-pay] > b){display:none !important}
+#mari-token-receipt :is(.paper-ext-paid,.paper-ext-usd){margin-left:auto;font-style:normal;text-align:right;white-space:nowrap}
+#mari-token-receipt .paper-ext-paid strong{font-weight:700}
+#mari-token-receipt :is(.paper-ext-paid,.paper-ext-usd) s{margin-right:5px;font-weight:400;opacity:.7;text-decoration-thickness:1px}
+#mari-token-receipt .paper-ext-say{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+html body #mari-token-receipt[id] .tr-total[data-paper-pay="paper"] > .paper-ext-usd{grid-area:2/2;font:600 12px/16px "Paper Name",var(--p-ui);font-variant-numeric:lining-nums tabular-nums;color:var(--p-muted)}
+html body #mari-token-receipt[id] .tr-row[data-paper-pay="paper"]{padding-left:30px !important}
+html body #mari-token-receipt[id] .tr-row[data-paper-pay="paper"] > .paper-ext-paid{font:600 17px/28px "Paper Name",var(--p-ui);font-variant-numeric:lining-nums;color:var(--p-rose)}
+html body #mari-token-receipt[id] .tr-row[data-paper-pay="paper"] > .paper-ext-paid strong{font-weight:600}
+html body #mari-token-receipt[id] [data-paper-pay="paper"] s{font-size:12px;font-weight:600;opacity:1;color:var(--p-muted)}
+#mari-token-receipt :is(.paper-ext-note,.paper-ext-again){word-break:keep-all}
+html body #mari-token-receipt[id] .tr-body > .paper-ext-again{display:block !important}
 dialog.paper-ext-ask{position:fixed;inset:0;width:100%;max-width:none;height:100%;max-height:none;margin:0;padding:0;border:0;background:transparent;overflow:hidden;outline:none;overscroll-behavior:contain;touch-action:none}
 dialog.paper-ext-ask::backdrop{background:transparent}
 dialog.paper-ext-ask[open]{display:grid;place-items:center;background:var(--p-scrim,rgba(0,0,0,.42));animation:paper-ext-in .16s}
@@ -471,6 +529,52 @@ export function setup(ctx) {
     const short = shortModel(name);
     if (el.dataset.paperModel !== short) el.dataset.paperModel = short;
   };
+  // 실제로 나간 돈: 루미버스가 답마다 저장해 둔 OpenRouter의 비용을 읽어 비용 줄에 보임. 정가보다 쌌으면 정가에 줄을 그음
+  // 영수증이 새로 그려질 때마다 한 번. 저장된 비용이나 정가를 모르거나, 영수증의 토큰 수와 다르면 영수증을 그대로 둠
+  const digits = (text) => Number((text || '').replace(/\D/g, ''));
+  const billed = new WeakSet();
+  function showPaid(body) {
+    const total = body.querySelector('.tr-total');
+    if (!total || billed.has(total)) return;
+    billed.add(total);
+    const lines = [...body.querySelectorAll('.tr-muted')].map((el) => el.textContent);
+    const [, input, id] = lines.map((t) => /^기록된 input: ([\d,.\s]+) · 메시지 (\S+)$/.exec(t)).find(Boolean) || [];
+    const row = body.querySelector('.tr-total ~ .tr-row');
+    const message = id && row && ctx.messages.getRecent(ctx.messages.listMessageIds().length).find((m) => m.id === id);
+    const charge = message && chargeOf(message);
+    const output = body.querySelectorAll('.tr-usage')[3]?.querySelector('.tr-tokens')?.textContent;
+    if (!charge || charge.input !== digits(input) || charge.output !== digits(output)) return;
+    const rate = Number(lines.map((t) => /^USD 1 = ₩([\d,.]+)/.exec(t)?.[1]).find(Boolean)?.replaceAll(',', ''));
+    const look = themed ? 'paper' : 'plain';
+    const price = (className, show, about, struck) => {
+      const el = make('em', className);
+      if (struck && charge.list) {
+        const say = make('span', 'paper-ext-say');
+        say.textContent = '정가 ';
+        const s = ctx.dom.createElement('s');
+        s.append(say, show(charge.list));
+        el.append(s, ' ');
+      }
+      const now = ctx.dom.createElement('strong');
+      now.textContent = about + show(charge.paid);
+      el.append(now);
+      return el;
+    };
+    total.dataset.paperPay = look;
+    total.lastElementChild.before(price('paper-ext-usd', usdText, '', !(rate > 0)));
+    if (rate > 0) {
+      row.dataset.paperPay = look;
+      row.append(price('paper-ext-paid', (v) => wonText(v * rate), '약 ', true));
+    }
+    const note = make('div', 'tr-muted paper-ext-note');
+    note.textContent = `비용은 OpenRouter에서 실제로 나간 돈입니다.${charge.list ? ' 줄을 그은 값은 정가입니다.' : ''} 위의 줄마다 적힌 금액은 단가로 셈한 예상액입니다.`;
+    row.after(note);
+    if (charge.again) {
+      const again = make('div', 'tr-muted paper-ext-again');
+      again.textContent = '모델을 여러 번 부른 답이라 마지막 요청의 토큰과 비용만 보일 수 있습니다.';
+      row.after(again);
+    }
+  }
   function tidyBill() {
     const title = doc.querySelector('#mari-token-receipt .tr-title');
     if (title) {
@@ -478,6 +582,7 @@ export function setup(ctx) {
       // 캐시 쓰기가 0이면 접힌 영수증에서는 그 줄을 비워 둠
       const written = title.parentElement.querySelectorAll('.tr-usage')[2];
       if (written) written.toggleAttribute('data-paper-zero', /^0(?!\d)/.test(written.querySelector('.tr-tokens')?.textContent.trim() || ''));
+      showPaid(title.parentElement);
     }
     const panel = doc.getElementById('lv-usage-panel');
     if (!panel) return;
@@ -1417,7 +1522,8 @@ export function setup(ctx) {
     undress();
     for (const off of offs.splice(0).reverse()) { try { off(); } catch { /* 이미 정리됨 */ } }
     html.removeAttribute(FLAG);
-    for (const el of doc.querySelectorAll('.paper-ext-meta,.paper-ext-tools,.paper-ext-town')) el.remove();
+    for (const el of doc.querySelectorAll('.paper-ext-meta,.paper-ext-tools,.paper-ext-town,.paper-ext-paid,.paper-ext-usd,.paper-ext-note,.paper-ext-again')) el.remove();
+    for (const el of doc.querySelectorAll('[data-paper-pay]')) el.removeAttribute('data-paper-pay');
     for (const el of doc.querySelectorAll('[data-paper-swipe]')) el.removeAttribute('data-paper-swipe');
     for (const el of doc.querySelectorAll('[data-paper-model]')) el.removeAttribute('data-paper-model');
     for (const el of doc.querySelectorAll('[data-paper-zero]')) el.removeAttribute('data-paper-zero');
