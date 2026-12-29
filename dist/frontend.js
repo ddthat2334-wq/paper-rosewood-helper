@@ -5,6 +5,8 @@
    - 토큰 영수증 확장의 화면에서 모델 이름을 짧게 보임(그 확장의 파일, 계산, 설정은 건드리지 않음)
    - 전체 턴수와 모델 이름을 테마에 정확하게 알려 줌
    - 위로 올려 읽는 동안 지난 메시지의 높이가 늦게 바뀌어도 읽던 자리를 지켜 줌
+   - 익명 커뮤니티와 사이드 스토리 확장의 화면에 테마의 색과 글꼴이 닿게 하고, 본문 위에 뜨던 커뮤니티 단추를
+     맨 윗줄의 작은 아이콘으로 옮김(그 확장들의 파일, 기능, 설정은 건드리지 않음)
    권한을 쓰지 않고, 아무것도 밖으로 보내지 않으며, 대화 글을 저장하지 않음 */
 
 const FLAG = 'data-paper-ext';
@@ -95,6 +97,9 @@ const STYLE = `
 .paper-ext-count{font-size:11px;color:var(--lumiverse-text-muted);margin-right:4px}
 .paper-ext-star{display:grid;place-items:center;width:36px;height:36px;margin:0;padding:0;border:0;border-radius:10px;background:none;color:var(--lumiverse-text-muted);font-size:18px;line-height:1;cursor:pointer}
 .paper-ext-star[aria-pressed="true"]{color:var(--lumiverse-primary);background:color-mix(in srgb,var(--lumiverse-primary) 16%,transparent)}
+.paper-ext-town{position:absolute;z-index:3;left:calc(61px + var(--p-turn-x,34px));top:calc(var(--app-interactive-safe-top,env(safe-area-inset-top,0px)) + 3px);display:grid;place-items:center;width:40px;height:40px;margin:0;padding:0;border:0;border-radius:12px;background:none;color:var(--p-muted,var(--lumiverse-text-muted));opacity:.85;cursor:pointer;-webkit-tap-highlight-color:transparent}
+.paper-ext-town svg{display:block;width:18px;height:18px}
+.paper-ext-town:active{background:var(--p-blush-soft,transparent)}
 .paper-ext-meta{display:inline-flex;align-items:center;gap:8px;font-size:11px;color:var(--lumiverse-text-muted)}
 .paper-ext-meta button{margin:0;padding:6px 0;border:0;background:none;color:inherit;font:inherit;cursor:pointer}
 dialog.paper-ext-ask{position:fixed;inset:0;width:100%;max-width:none;height:100%;max-height:none;margin:0;padding:0;border:0;background:transparent;overflow:hidden;outline:none;overscroll-behavior:contain;touch-action:none}
@@ -393,6 +398,78 @@ export function setup(ctx) {
     }
   }
 
+
+  /* ---------- 따로 감싸인 확장 화면에 테마 입히기 ---------- */
+  // 익명 커뮤니티와 사이드 스토리는 화면을 섀도 DOM에 넣어 두어서 테마 CSS가 닿지 않음.
+  // 테마 CSS에서 그 화면의 id로 시작하는 규칙만 골라 그 안에 더해 줌. 확장이 만든 것은 고치지 않고, 테마를 끄면 원래 모습으로 돌아감
+  const SHELLS = ['acm-root-v2', 'st-sidestory-root'];
+  const TOWN = 'data-paper-town';
+  const themeStyle = () => doc.getElementById('lumiverse-user-css');
+  const shells = new Map(SHELLS.map((id) => [id, { sheet: null, root: null }]));
+  let themed = false;
+  const pull = (rules, id) => {
+    const name = new RegExp(`#${id}((?:\\[[^\\]]*\\])*)`, 'g');
+    let out = '';
+    for (const rule of rules) {
+      if (rule.selectorText !== undefined) {
+        if (rule.selectorText.includes(`#${id}`)) out += rule.cssText.replace(name, (_, attr) => (attr ? `:host(${attr})` : ':host')) + '\n';
+      } else if (rule.cssRules) {
+        const inner = pull(rule.cssRules, id);
+        if (inner) out += `${rule.cssText.slice(0, rule.cssText.indexOf('{') + 1)}${inner}}\n`;
+      }
+    }
+    return out;
+  };
+  const readTheme = () => {
+    let rules = [];
+    try { rules = themeStyle()?.sheet?.cssRules || []; } catch { /* 읽을 수 없으면 입히지 않음 */ }
+    themed = rules.length > 0 && getComputedStyle(html).getPropertyValue('--p-rose').trim() !== '';
+    for (const [id, shell] of shells) {
+      shell.sheet ||= new CSSStyleSheet();
+      shell.sheet.replaceSync(`:host([${TOWN}]) .launcher{display:none !important;}\n${themed ? pull(rules, id) : ''}`);
+    }
+  };
+  const dress = () => {
+    for (const [id, shell] of shells) {
+      const root = doc.getElementById(id)?.shadowRoot || null;
+      if (root === shell.root) continue;
+      shell.root = root;
+      if (root) root.adoptedStyleSheets = [...root.adoptedStyleSheets.filter((x) => x !== shell.sheet), shell.sheet];
+    }
+  };
+  const undress = () => {
+    for (const shell of shells.values()) {
+      if (shell.root) shell.root.adoptedStyleSheets = shell.root.adoptedStyleSheets.filter((x) => x !== shell.sheet);
+      shell.root = null;
+    }
+  };
+  const themeWatch = new MutationObserver((records) => {
+    const style = themeStyle();
+    if (!records.some((r) => r.target === style || r.target.parentNode === style || [...r.addedNodes, ...r.removedNodes].some((n) => n.id === 'lumiverse-user-css'))) return;
+    readTheme();
+    schedule();
+  });
+
+  // 커뮤니티 아이콘: 누르면 확장이 만든 단추를 대신 눌러 줌. 확장 설정에서 "떠 있는 버튼 표시"를 끄면 이 아이콘도 숨김
+  const town = make('button', 'paper-ext-town', { type: 'button', title: '커뮤니티 열기', 'aria-label': '커뮤니티 열기' });
+  town.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"/><path d="M8 9h8M8 12h5"/></svg>';
+  const launcher = () => shells.get('acm-root-v2').root?.querySelector('.launcher');
+  on(town, 'click', () => launcher()?.click());
+  let townSlot = null;
+  const syncTown = () => {
+    const host = shells.get('acm-root-v2').root?.host;
+    const want = themed && !!launcher() && host.getAttribute('data-lv-launcher') !== 'off';
+    if (want) {
+      townSlot ||= ctx.ui.mount('chat_header_left');
+      if (town.parentElement !== townSlot) townSlot.append(town);
+    } else town.remove();
+    // 채팅방이 아닌 화면에는 맨 윗줄이 없으므로, 거기서는 확장의 단추를 그대로 둠
+    host?.toggleAttribute(TOWN, want && town.isConnected);
+  };
+  readTheme();
+  themeWatch.observe(doc.head, { childList: true, subtree: true, characterData: true });
+  offs.push(() => themeWatch.disconnect());
+
   let lastSync = 0;
   let waiting = false;
   function sync() {
@@ -403,6 +480,8 @@ export function setup(ctx) {
     readTurns();
     readTools();
     tidyBill();
+    dress();
+    syncTown();
     pushValues();
   }
   const schedule = () => {
@@ -434,7 +513,7 @@ export function setup(ctx) {
     if (bill) tidyBill(); // 긴 이름이 잠깐 보이지 않게 바로
     if (relevant) schedule();
   });
-  observer.observe(doc.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['data-part', 'data-message-id', 'disabled'] });
+  observer.observe(doc.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['data-part', 'data-message-id', 'disabled', 'data-lv-launcher'] });
   offs.push(() => observer.disconnect());
 
   /* ---------- 읽던 자리 지키기 ---------- */
@@ -540,6 +619,14 @@ export function setup(ctx) {
     if (ask) { e.stopImmediatePropagation(); closeAsk(true); }
   }, true);
 
+  // 확인을 두 번 누르면 창이 닫힌 뒤 남은 눌림이 그 밑의 '이전 답변' 화살표에 닿지 않게, 0.5초 동안 같은 자리의 눌림을 무시
+  let after = null;
+  on(window, 'click', (e) => {
+    if (!after || !e.isTrusted || ask) return;
+    if (performance.now() > after.till) { after = null; return; }
+    if (Math.hypot(e.clientX - after.x, e.clientY - after.y) < 40) { e.preventDefault(); e.stopImmediatePropagation(); }
+  }, true);
+
   /** inner: 창에 넣을 내용. 단추에 data-pick="n"이 있으면 그 번호의 일을, data-no면 취소를 함 */
   function showAsk(label, inner, runs) {
     if (ask) return;
@@ -557,7 +644,7 @@ export function setup(ctx) {
       // 화살표를 빠르게 여러 번 누르던 손이 마침 그 자리에 뜬 단추까지 누르지 않게, 1초 동안은 같은 자리의 눌림을 무시
       if (age < 1000 && from && Math.hypot(e.clientX - from.x, e.clientY - from.y) < 40) return;
       const pick = e.target.closest('[data-pick]');
-      if (pick) { closeAsk(); runs[Number(pick.dataset.pick)]?.(); }
+      if (pick) { after = { x: e.clientX, y: e.clientY, till: performance.now() + 500 }; closeAsk(); runs[Number(pick.dataset.pick)]?.(); }
       else if (e.target.closest('[data-no]') || !e.target.closest('.paper-ext-ask-box')) closeAsk();
     });
     ask = { dialog, token, chat: ctx.getActiveChat().chatId, back: doc.activeElement instanceof HTMLTextAreaElement ? doc.activeElement : null };
@@ -717,9 +804,12 @@ export function setup(ctx) {
     if (stopped) return;
     closeAsk();
     stopped = true;
+    shells.get('acm-root-v2').root?.host.removeAttribute(TOWN);
+    town.remove();
+    undress();
     for (const off of offs.splice(0).reverse()) { try { off(); } catch { /* 이미 정리됨 */ } }
     html.removeAttribute(FLAG);
-    for (const el of doc.querySelectorAll('.paper-ext-meta,.paper-ext-tools')) el.remove();
+    for (const el of doc.querySelectorAll('.paper-ext-meta,.paper-ext-tools,.paper-ext-town')) el.remove();
     for (const el of doc.querySelectorAll('[data-paper-swipe]')) el.removeAttribute('data-paper-swipe');
     for (const el of doc.querySelectorAll('[data-paper-model]')) el.removeAttribute('data-paper-model');
     for (const el of doc.querySelectorAll('[data-paper-zero]')) el.removeAttribute('data-paper-zero');
