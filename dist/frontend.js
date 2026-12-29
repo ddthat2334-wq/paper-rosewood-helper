@@ -7,6 +7,7 @@
    - 위로 올려 읽는 동안 지난 메시지의 높이가 늦게 바뀌어도 읽던 자리를 지켜 줌
    - 익명 커뮤니티와 사이드 스토리 확장의 화면에 테마의 색과 글꼴이 닿게 하고, 본문 위에 뜨던 커뮤니티 단추를
      맨 윗줄의 작은 아이콘으로 옮김(그 확장들의 파일, 기능, 설정은 건드리지 않음)
+   - 포켓에서 폰의 하얀 색상 창 대신 휴대폰 테마를 따르는 색 고르는 창을 띄우고, 갤러리의 프로필 사진을 나눠 보게 함
    권한을 쓰지 않고, 아무것도 밖으로 보내지 않으며, 대화 글을 저장하지 않음 */
 
 const FLAG = 'data-paper-ext';
@@ -92,6 +93,47 @@ export function shortModel(name) {
 
 const cssText = (s) => `"${s.replace(/["\\\n\r\f]/g, (c) => `\\${c.codePointAt(0).toString(16)} `)}"`;
 
+/* ---------- 색 계산(포켓의 색 고르는 창) ---------- */
+/** "#abc", "abcdef", "#AABBCC" → "#aabbcc". 색상 코드가 아니면 '' */
+export function parseHex(text) {
+  const m = /^\s*#?([\da-f]{3}|[\da-f]{6})\s*$/i.exec(text || '');
+  if (!m) return '';
+  const h = m[1].toLowerCase();
+  return `#${h.length === 3 ? h.replace(/./g, '$&$&') : h}`;
+}
+export const hexToRgb = (hex) => [1, 3, 5].map((i) => Number.parseInt(hex.slice(i, i + 2), 16));
+export function hexToHsv(hex) {
+  const [r, g, b] = hexToRgb(hex).map((n) => n / 255);
+  const v = Math.max(r, g, b);
+  const d = v - Math.min(r, g, b);
+  const h = !d ? 0 : v === r ? ((g - b) / d + 6) % 6 : v === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  return [h * 60, v ? d / v : 0, v];
+}
+export function hsvToHex([h, s, v]) {
+  const part = (n) => { const k = (n + h / 60) % 6; return v - v * s * Math.max(0, Math.min(k, 4 - k, 1)); };
+  return `#${[5, 3, 1].map((n) => Math.round(part(n) * 255).toString(16).padStart(2, '0')).join('')}`;
+}
+/** 화면이 알려 주는 색 글자(rgb(…), color(srgb …), #…)를 [빨강, 초록, 파랑]으로. 못 읽거나 거의 투명하면 null */
+export function readColor(text) {
+  const hex = parseHex(text);
+  if (hex) return hexToRgb(hex);
+  const m = /^(rgba?|color)\(\s*(?:srgb\s+)?([^)]+)\)$/i.exec((text || '').trim());
+  if (!m) return null;
+  const n = m[2].split(/[\s,/]+/).filter(Boolean).map(Number);
+  if (n.length < 3 || n.some(Number.isNaN) || (n[3] ?? 1) < 0.5) return null;
+  return n.slice(0, 3).map((x) => (m[1].toLowerCase() === 'color' ? x * 255 : x));
+}
+export function luminance(rgb) {
+  const [r, g, b] = rgb.map((n) => { const c = n / 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+/** 두 색의 밝기 차이(1에서 21). 작은 글씨는 4.5 이상이면 읽기 편함. 한쪽을 모르면 0 */
+export function contrast(a, b) {
+  if (!a || !b) return 0;
+  const [x, y] = [luminance(a), luminance(b)].sort((p, q) => q - p);
+  return (x + 0.05) / (y + 0.05);
+}
+
 const STYLE = `
 /* 포켓 휴대폰 안의 글: 손가락으로 길게 눌러 고를 수 있게(루미버스가 떠 있는 창 전체에서 막아 둠). 단추, 홈 화면, 끌어 옮기는 곳은 그대로 */
 @media (pointer:coarse){
@@ -128,6 +170,51 @@ dialog.paper-ext-ask[open]{display:grid;place-items:center;background:var(--p-sc
 .paper-ext-ask-pick .paper-ext-first small{color:rgba(255,255,255,.86)}
 .paper-ext-ask-pick [data-no]{min-height:40px;margin-bottom:-8px;padding:0;background:none;color:var(--p-muted-ui,var(--lumiverse-text-muted));text-align:center}
 .paper-ext-ask-title-only{margin-bottom:16px}
+/* 포켓: 색 고르는 창과 물어보는 창. 색은 모두 포켓이 쓰는 이름(--lp-*)을 따라가므로 고른 휴대폰 테마대로 보임 */
+dialog.paper-ext-sheet{position:fixed;box-sizing:border-box;width:min(400px,calc(100% - 24px));max-width:none;max-height:calc(100dvh - 48px);margin:auto;padding:0;border:1px solid var(--lp-border,var(--lumiverse-border));border-radius:24px;background:var(--lp-sheet-bg,var(--lumiverse-bg-elevated,#fff));color:var(--lp-text,var(--lumiverse-text));font-size:14px;line-height:1.45;text-align:left;word-break:keep-all;box-shadow:0 18px 60px rgba(0,0,0,.4);overflow:auto;overscroll-behavior:contain;outline:none;scrollbar-width:none;-webkit-tap-highlight-color:transparent}
+dialog.paper-ext-sheet::-webkit-scrollbar{display:none}
+dialog.paper-ext-sheet::backdrop{background:rgba(0,0,0,.42)}
+.paper-ext-sheet-box{display:grid;grid-template-columns:minmax(0,1fr);gap:13px;padding:17px 18px 18px}
+.paper-ext-sheet :is(button,input){box-sizing:border-box;margin:0;font-family:inherit;letter-spacing:inherit}
+.paper-ext-sheet button{appearance:none;padding:0;border:0;background:none;color:inherit;cursor:pointer}
+.paper-ext-sheet :is(button,input,.paper-ext-pad):focus-visible{outline:2px solid var(--lp-accent,currentColor);outline-offset:2px}
+.paper-ext-sheet-head{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:32px}
+.paper-ext-sheet-head b,.paper-ext-sheet-title{font-size:16.5px;font-weight:600;letter-spacing:-.2px}
+.paper-ext-sheet .paper-ext-reset{flex:none;white-space:nowrap;min-height:36px;padding:0 4px;color:var(--lp-muted,inherit);font-size:13px}
+.paper-ext-sheet .paper-ext-reset:disabled{opacity:.4;cursor:default}
+.paper-ext-sheet p{margin:0;font-size:13px;line-height:1.5;color:var(--lp-muted,inherit)}
+.paper-ext-sheet p[hidden]{display:none}
+.paper-ext-sheet .paper-ext-warn{color:var(--lp-destructive,inherit)}
+.paper-ext-sheet-row{display:flex;gap:9px}
+.paper-ext-sheet-row button{flex:1 1 0;min-height:46px;padding:0 10px;border-radius:14px;background:var(--lp-surface-2,var(--lumiverse-fill-subtle));font-size:14.5px;font-weight:500}
+.paper-ext-sheet-row [data-yes]{background:var(--lp-accent,var(--lumiverse-primary));color:var(--lp-on-accent,#fff);font-weight:600}
+.paper-ext-sheet button:not(:disabled):active{filter:brightness(.93)}
+/* 고른 색이 단톡방에서 보이는 모습. 포켓의 진짜 말풍선 모양을 그대로 가져다 씀 */
+.paper-ext-sheet .paper-ext-chat.lp-thread{display:block !important;height:auto !important;min-height:0 !important;padding:0 !important;border:1px solid var(--lp-border);border-radius:17px;overflow:hidden !important;pointer-events:none}
+.paper-ext-sheet .paper-ext-chat .lp-bubbles{display:flex !important;flex-direction:column;height:auto !important;padding:13px 14px !important;overflow:hidden !important}
+.paper-ext-sheet .paper-ext-chat :is(.lp-group-message,.lp-bubble){max-width:100% !important;margin:0 !important}
+.paper-ext-pair{display:flex;height:62px;border:1px solid var(--lp-border,var(--lumiverse-border));border-radius:17px;overflow:hidden}
+.paper-ext-pair span{display:flex;flex:1 1 0;align-items:flex-end;padding:9px 13px;font-size:12px}
+.paper-ext-tones{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:7px 0;justify-items:center}
+.paper-ext-sheet .paper-ext-tones button{display:grid;place-items:center;width:42px;height:42px;border-radius:50%}
+.paper-ext-tones i{display:block;width:32px;height:32px;border-radius:50%;background:var(--tone);box-shadow:inset 0 0 0 1px rgba(128,128,128,.28)}
+.paper-ext-tones [aria-pressed="true"] i{width:30px;height:30px;box-shadow:0 0 0 2.5px var(--lp-sheet-bg,var(--lumiverse-bg-elevated,#fff)),0 0 0 4.5px var(--lp-text,currentColor)}
+.paper-ext-pad{position:relative;height:104px;border-radius:14px;background:linear-gradient(to top,#000,rgba(0,0,0,0)),linear-gradient(to right,#fff,rgba(255,255,255,0)),var(--hue);cursor:crosshair;touch-action:none}
+.paper-ext-pad i{position:absolute;width:24px;height:24px;margin:-12px 0 0 -12px;border:3px solid #fff;border-radius:50%;box-shadow:0 1px 5px rgba(0,0,0,.45);pointer-events:none}
+.paper-ext-sheet .paper-ext-hue{appearance:none;-webkit-appearance:none;display:block;width:100%;height:28px;padding:0;border:0;background:none;touch-action:none;cursor:pointer}
+.paper-ext-hue::-webkit-slider-runnable-track{height:14px;border:0;border-radius:7px;background:linear-gradient(to right,#f00,#ff0 17%,#0f0 33%,#0ff 50%,#00f 67%,#f0f 83%,#f00)}
+.paper-ext-hue::-moz-range-track{height:14px;border:0;border-radius:7px;background:linear-gradient(to right,#f00,#ff0 17%,#0f0 33%,#0ff 50%,#00f 67%,#f0f 83%,#f00)}
+.paper-ext-hue::-webkit-slider-thumb{appearance:none;-webkit-appearance:none;width:24px;height:24px;margin-top:-5px;border:3px solid #fff;border-radius:50%;background:var(--hue);box-shadow:0 1px 5px rgba(0,0,0,.45)}
+.paper-ext-hue::-moz-range-thumb{box-sizing:border-box;width:24px;height:24px;border:3px solid #fff;border-radius:50%;background:var(--hue);box-shadow:0 1px 5px rgba(0,0,0,.45)}
+.paper-ext-code{display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:13.5px}
+.paper-ext-sheet .paper-ext-code input{width:128px;height:42px;padding:0 13px;border:1px solid var(--lp-border,var(--lumiverse-border));border-radius:12px;background:var(--lp-surface,var(--lumiverse-input-bg));color:inherit;font-size:16px;text-transform:uppercase;-webkit-user-select:text;user-select:text}
+.paper-ext-sheet .paper-ext-code input[aria-invalid="true"]{border-color:var(--lp-destructive,currentColor)}
+/* 포켓 갤러리: 프로필 사진을 같이 볼지, 빼고 볼지, 이것만 볼지 */
+.paper-ext-face{display:flex;flex-wrap:wrap;align-items:center;gap:4px}
+.paper-ext-face > span{margin:0 5px 0 2px;color:var(--lp-muted);font-size:12px}
+.paper-ext-face p{flex:1 0 100%;margin:4px 2px 0;color:var(--lp-muted);font-size:12px;line-height:1.5;word-break:keep-all}
+.paper-ext-face p[hidden]{display:none}
+[data-paper-face="out"] .lp-gallery-item[aria-label$="pocket-avatar.png"],[data-paper-face="only"] .lp-gallery-item:not([aria-label$="pocket-avatar.png"]){display:none}
 `;
 const REROLL = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8M21 3v5h-5M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16M8 16H3v5"/></svg>';
 const ARROW = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 12h15M13 5.5l6.5 6.5-6.5 6.5"/></svg>';
@@ -611,6 +698,365 @@ export function setup(ctx) {
     phone.addEventListener('contextmenu', keep, { once: true });
     setTimeout(() => phone.removeEventListener('contextmenu', keep), 0);
   }, true);
+
+  /* ---------- 포켓: 색 고르는 창과 갤러리의 프로필 사진 ---------- */
+  // 포켓(Pocket-KO 0.6.0)의 파일, 설정, 저장 내용은 바꾸지 않음. 포켓이 만든 칸과 단추를 사람 대신 채우거나 누를 뿐이고, AI 모델은 부르지 않음
+  const pocketHelp = () => {
+    const shellOf = (el) => el?.closest?.('.lumiphone-shell') || doc.querySelector('.lumiphone-shell:not([hidden])');
+
+    /* 휴대폰 안에 뜨는 창. 포켓의 창과 같은 자리(휴대폰 아래쪽)에 뜨고, 바깥을 누르거나 뒤로 가기를 하면 닫힘 */
+    let sheet = null;
+    let skipBack = false; // 창이 닫히며 우리가 부른 뒤로 가기는 앱에 알리지 않음
+    const closeSheet = (fromBack) => {
+      if (!sheet) return;
+      const { dialog, token, back } = sheet;
+      sheet = null;
+      if (dialog.open) dialog.close();
+      dialog.remove();
+      if (!fromBack && history.state?.paperSheet === token) { skipBack = true; history.back(); }
+      if (back?.isConnected) back.focus({ preventScroll: true });
+    };
+    const place = () => {
+      if (!sheet) return;
+      const { dialog, shell } = sheet;
+      const seen = window.visualViewport;
+      const box = shell?.getBoundingClientRect();
+      if (!box?.width) return; // 휴대폰이 없으면 화면 가운데(CSS가 정한 대로)
+      const zoom = shell.offsetWidth ? box.width / shell.offsetWidth : 1;
+      const keyboard = seen ? Math.max(0, window.innerHeight - seen.height - seen.offsetTop) : 0;
+      const gap = keyboard > 80 ? keyboard + 10 : Math.max(12, window.innerHeight - box.bottom + 24);
+      const room = (keyboard > 80 ? seen.height - 20 : Math.min(window.innerHeight, box.bottom) - Math.max(0, box.top) - 60) / zoom;
+      const width = Math.min(400, box.width / zoom - 24);
+      Object.assign(dialog.style, { margin: '0', top: 'auto', right: 'auto', left: `${box.left / zoom + (box.width / zoom - width) / 2}px`, bottom: `${gap / zoom}px`, width: `${width}px`, maxHeight: `${room}px` });
+    };
+    const openSheet = (label, inner, near) => {
+      closeSheet();
+      const shell = shellOf(near);
+      const dialog = make('dialog', 'paper-ext-sheet', { 'aria-label': label });
+      dialog.innerHTML = `<div class="paper-ext-sheet-box">${inner}</div>`;
+      dialog.tabIndex = -1;
+      // 창 안을 만지는 손짓이 뒤의 휴대폰(끌어 옮기기, 자판 맞추기, Esc로 뒤로 가기)과 루미버스의 위젯 메뉴에 닿지 않게
+      for (const type of ['pointerdown', 'pointermove', 'pointerup', 'mousedown', 'touchstart', 'touchmove', 'touchend', 'keydown', 'focusin', 'contextmenu', 'wheel']) dialog.addEventListener(type, (e) => e.stopPropagation(), { passive: true });
+      dialog.addEventListener('cancel', (e) => { e.preventDefault(); closeSheet(); });
+      const born = performance.now();
+      dialog.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (performance.now() - born > 350 && (e.target === dialog || e.target.closest('[data-no]'))) closeSheet();
+      });
+      const token = `${Date.now()}`;
+      sheet = { dialog, shell, token, back: near?.focus ? near : null };
+      (shell || doc.body).append(dialog);
+      dialog.showModal();
+      dialog.focus({ preventScroll: true });
+      place();
+      try { history.pushState({ ...(history.state || {}), paperSheet: token }, ''); } catch { /* 뒤로 가기로만 못 닫음 */ }
+      return dialog;
+    };
+    on(window, 'popstate', (e) => {
+      if (skipBack) { skipBack = false; e.stopImmediatePropagation(); return; }
+      if (sheet) { e.stopImmediatePropagation(); closeSheet(true); }
+    }, true);
+    on(window, 'resize', place);
+    if (window.visualViewport) { on(window.visualViewport, 'resize', place); on(window.visualViewport, 'scroll', place); }
+    // 창이 떠 있는 채로 휴대폰이 닫히면 창만 남아 화면이 막히지 않게
+    on(window, 'pointerdown', () => { if (sheet?.shell && (sheet.shell.hidden || !sheet.shell.isConnected)) closeSheet(); }, true);
+    offs.push(() => closeSheet());
+
+    /* 1. 색 고르는 창: 폰의 하얀 색상 창 대신 뜸. 적용을 눌러야 포켓의 칸에 색이 들어감(폰의 창과 같음) */
+    const COLOR = '.lp-color-input,.lp-discord-gradient-editor input[type="color"]';
+    const esc = (s) => String(s).replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
+    const TONES = {
+      dark: [['골드', '#e2b45c'], ['살구', '#e8a584'], ['테라코타', '#d98562'], ['로즈', '#d68c88'], ['모브', '#c09ab4'], ['라벤더', '#a79dcb'], ['하늘', '#8fb0cf'], ['청록', '#7db3ab'], ['세이지', '#a3bc8e'], ['올리브', '#bdb674'], ['캐러멜', '#c59a6c'], ['모래', '#dccba9']],
+      light: [['골드', '#a87b22'], ['살구', '#c2704a'], ['테라코타', '#a9573a'], ['로즈', '#a45d58'], ['모브', '#8a5f7d'], ['라벤더', '#6e639c'], ['하늘', '#4c7399'], ['청록', '#3b7a72'], ['세이지', '#5c7a4b'], ['올리브', '#7a7436'], ['캐러멜', '#8f653a'], ['모카', '#6b5347']],
+    };
+    const tonesFor = (shell) => {
+      const read = (name) => (shell ? getComputedStyle(shell).getPropertyValue(name).trim() : '');
+      const paper = readColor(read('--lp-bg'));
+      const list = TONES[paper && luminance(paper) > 0.4 ? 'light' : 'dark'].slice();
+      const own = parseHex(read('--lp-accent'));
+      if (!own) return list;
+      // 휴대폰의 강조색을 맨 앞에. 거의 같은 색이 목록에 있으면 그것 대신, 없으면 마지막 색 대신
+      const far = ([, hex]) => Math.hypot(...hexToRgb(hex).map((v, i) => v - hexToRgb(own)[i]));
+      const same = list.findIndex((tone) => far(tone) < 26);
+      list.splice(same === -1 ? list.length - 1 : same, 1);
+      return [['휴대폰 강조색', own], ...list];
+    };
+    const labelOf = (input) => {
+      const at = (selector) => input.closest('.lp-control-row,.lp-field,.lp-setting-row')?.querySelector(selector)?.textContent.trim();
+      const plain = [...(input.closest('label')?.childNodes || [])].filter((n) => n.nodeType === 3).map((n) => n.data).join(' ').trim();
+      return at('.lp-control-label') || at('.lp-field-label') || at('strong') || plain || input.getAttribute('aria-label') || '색';
+    };
+    const pickColor = (input) => {
+      const page = input.closest('.lp-contact-create');
+      const first = parseHex(input.value) || '#8b7dff';
+      const shell = shellOf(input);
+      const title = labelOf(input);
+      // 창이 떠 있는 동안 포켓이 화면을 새로 그리면 칸도 새것으로 바뀌므로, 같은 화면의 같은 차례 칸을 다시 찾음
+      const view = input.closest('[data-pocket-app]');
+      const order = view ? [...view.querySelectorAll(COLOR)].indexOf(input) : -1;
+      const field = () => (input.isConnected || !view ? input : doc.querySelector(`.lumiphone-screen > [data-pocket-app="${view.dataset.pocketApp}"]`)?.querySelectorAll(COLOR)[order]);
+      let show;
+      let note = '';
+      if (page) {
+        const name = page.querySelector('.lp-input')?.value.trim() || '이름';
+        const photo = page.querySelector('.lp-contact-photo-editor .lp-avatar img')?.src;
+        show = `<div class="paper-ext-chat lp-thread" aria-label="단톡방에서 보이는 모습" role="img"><div class="lp-bubbles" data-conversation-kind="group"><div class="lp-group-message"><div class="lp-group-avatar">${photo ? `<img alt="" src="${esc(photo)}">` : esc([...name][0].toUpperCase())}</div><div class="lp-bubble lp-message-surface" data-sender="contact"><span class="lp-bubble-sender lp-actor-link">${esc(name)}</span>단톡방에서는 이렇게 보여요.</div></div></div></div>`;
+        note = page.querySelector('select option[value="source"]')?.selected
+          ? '지금은 ‘색 소스’가 ‘소스 색 상속’이라 이 색이 쓰이지 않아요. 쓰려면 ‘Pocket 색’으로 바꿔 주세요.'
+          : '적용한 다음 연락처 화면의 ‘저장’을 눌러야 남아요.';
+      } else show = '<div class="paper-ext-pair"><span>지금 색</span><span>새 색</span></div>';
+      const tones = tonesFor(shell);
+      const dialog = openSheet(`${title} 고르기`, `<div class="paper-ext-sheet-head"><b>${esc(title)}</b><button type="button" class="paper-ext-reset">처음 색으로</button></div>${show}<p class="paper-ext-warn" role="status" hidden></p>
+<div class="paper-ext-tones" role="group" aria-label="추천 색">${tones.map(([n, hex]) => `<button type="button" aria-label="${n}" title="${n}" data-tone="${hex}"><i style="--tone:${hex}"></i></button>`).join('')}</div>
+<div class="paper-ext-pad" tabindex="0" role="group" aria-label="진하기와 밝기, 화살표 키로 옮김"><i></i></div><input type="range" class="paper-ext-hue" min="0" max="359" aria-label="색조">
+<label class="paper-ext-code">색상 코드<input type="text" maxlength="9" autocomplete="off" autocapitalize="characters" spellcheck="false" enterkeyhint="done"></label>${note ? `<p>${note}</p>` : ''}
+<div class="paper-ext-sheet-row"><button type="button" data-no>취소</button><button type="button" data-yes>적용</button></div>`, input);
+      const $ = (selector) => dialog.querySelector(selector);
+      const pad = $('.paper-ext-pad');
+      const hue = $('.paper-ext-hue');
+      const code = $('.paper-ext-code input');
+      const warn = $('.paper-ext-warn');
+      let hsv = hexToHsv(first);
+      let hex = first;
+      const paint = (typing) => {
+        for (const el of [pad, hue]) el.style.setProperty('--hue', hsvToHex([hsv[0], 1, 1]));
+        const dot = pad.firstElementChild;
+        Object.assign(dot.style, { left: `${hsv[1] * 100}%`, top: `${(1 - hsv[2]) * 100}%`, background: hex });
+        hue.value = String(Math.round(hsv[0]));
+        if (!typing) { code.value = hex.toUpperCase(); code.removeAttribute('aria-invalid'); }
+        for (const b of dialog.querySelectorAll('[data-tone]')) b.setAttribute('aria-pressed', String(b.dataset.tone === hex));
+        $('.paper-ext-reset').disabled = hex === first;
+        const message = $('.lp-group-message');
+        let text = '';
+        if (message) {
+          // 포켓이 단톡방에서 쓰는 이름 그대로 색을 넣고, 화면에 나온 이름과 말풍선의 색을 재서 읽히는지 봄
+          for (const el of [message, message.firstElementChild, message.lastElementChild]) el.style.setProperty('--message-accent', hex);
+          const ratio = contrast(readColor(getComputedStyle($('.lp-bubble-sender')).color), readColor(getComputedStyle(message.lastElementChild).backgroundColor));
+          if (ratio && ratio < 4.5) text = '이 색은 이름이 말풍선에 묻혀 잘 안 읽힐 수 있어요.';
+        } else {
+          const [now, next] = $('.paper-ext-pair').children;
+          for (const [el, c] of [[now, first], [next, hex]]) Object.assign(el.style, { background: c, color: luminance(hexToRgb(c)) > 0.3 ? '#1c1917' : '#fff' });
+        }
+        if (warn.textContent !== text) warn.textContent = text;
+        warn.hidden = !text;
+      };
+      const set = (next, typing) => { hex = next; const [h, s, v] = hexToHsv(next); hsv = [s && v ? h : hsv[0], v ? s : hsv[1], v]; paint(typing); };
+      const mix = (h, s, v) => { hsv = [h, s, v]; hex = hsvToHex(hsv); paint(); };
+      const clamp = (n) => Math.min(1, Math.max(0, n));
+      const drag = (e) => { const r = pad.getBoundingClientRect(); if (r.width) mix(hsv[0], clamp((e.clientX - r.left) / r.width), clamp(1 - (e.clientY - r.top) / r.height)); };
+      pad.addEventListener('pointerdown', (e) => { pad.setPointerCapture?.(e.pointerId); drag(e); });
+      pad.addEventListener('pointermove', (e) => { if (e.buttons) drag(e); });
+      pad.addEventListener('keydown', (e) => {
+        const move = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] }[e.key];
+        if (move) { e.preventDefault(); mix(hsv[0], clamp(hsv[1] + move[0] * 0.04), clamp(hsv[2] + move[1] * 0.04)); }
+      });
+      hue.addEventListener('input', () => mix(Number(hue.value), hsv[1], hsv[2]));
+      code.addEventListener('input', () => {
+        const next = parseHex(code.value);
+        code.toggleAttribute('aria-invalid', false);
+        if (next) set(next, true);
+      });
+      const checkCode = () => {
+        if (parseHex(code.value)) { paint(); return true; }
+        code.setAttribute('aria-invalid', 'true');
+        warn.textContent = '색상 코드는 #E2B45C처럼 숫자와 A부터 F까지의 글자 여섯 자리로 적어 주세요.';
+        warn.hidden = false;
+        return false;
+      };
+      code.addEventListener('change', checkCode);
+      const apply = () => {
+        if (!checkCode()) return;
+        const target = field();
+        closeSheet();
+        if (!target || hex === parseHex(target.value)) return;
+        target.value = hex;
+        for (const type of ['input', 'change']) target.dispatchEvent(new Event(type, { bubbles: true }));
+      };
+      code.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); code.blur(); } });
+      $('.paper-ext-reset').addEventListener('click', () => set(first));
+      $('.paper-ext-tones').addEventListener('click', (e) => { const b = e.target.closest('[data-tone]'); if (b) set(b.dataset.tone); });
+      $('[data-yes]').addEventListener('click', apply);
+      paint();
+    };
+    on(window, 'click', (e) => {
+      const input = e.target instanceof Element ? e.target.closest(COLOR) : null;
+      if (!input || input.disabled) return;
+      e.preventDefault(); // 폰의 색상 창이 뜨지 않게
+      pickColor(input);
+    }, true);
+
+    /* 2. 갤러리: 프로필 사진을 나눠 보고, 사진을 고르고 나오면 보던 분류로 되돌림 */
+    // 포켓이 업로드나 빠른 생성으로 저장한 프로필 사진은 파일 이름이 모두 pocket-avatar.png
+    const FACE = '.lp-gallery-item[aria-label$="pocket-avatar.png"]';
+    const KEEP = 'paper-rosewood-pocket-face';
+    const saved = () => { try { return localStorage.getItem(KEEP) === 'out' ? 'out' : 'with'; } catch { return 'with'; } };
+    let mode = saved(); // with 같이, out 빼고, only 이것만(갤러리를 나가면 풀림)
+    let screen = null;
+    let gallery = null; // 지금 보이는 갤러리 화면
+    let scopes = []; // 분류 단추 네 개. 화면을 떠난 뒤에도 눌러서 분류를 되돌릴 수 있게 들고 있음
+    let mine = 0; // 직접 고른 분류(포켓의 처음 상태는 '이 채팅')
+    let last = 0; // 마지막으로 본 분류
+    let borrowed = false; // 사진을 고르느라 포켓이 분류를 바꿔 둔 동안
+    let byUs = false;
+    let hint = ''; // 예전 사진을 보러 왔을 때의 안내. 다른 것을 누르거나 나가면 사라짐
+    const PHONE = 2; // 'Pocket' 분류의 차례
+    const pressed = (list) => list.findIndex((b) => b.getAttribute('aria-pressed') === 'true');
+    const pressScope = (index) => { byUs = true; try { scopes[index]?.click(); } finally { byUs = false; } };
+    const loading = (view) => [...view.querySelectorAll('.lp-gallery-pagination button')].every((b) => b.disabled) && /불러오는/.test(view.querySelector('.lp-gallery-pagination [role="status"]')?.textContent || '');
+
+    const paintFace = () => {
+      if (!gallery) return;
+      gallery.dataset.paperFace = mode;
+      const row = gallery.querySelector('.paper-ext-face');
+      if (!row) return;
+      for (const b of row.querySelectorAll('[data-face]')) b.setAttribute('aria-pressed', String(b.dataset.face === mode));
+      const faces = gallery.querySelectorAll(FACE).length;
+      const all = gallery.querySelectorAll('.lp-gallery-item').length;
+      const next = [...gallery.querySelectorAll('.lp-gallery-pagination button')].at(-1);
+      const more = next && !next.disabled;
+      let text = '';
+      if (!loading(gallery) && all) {
+        if (mode === 'out' && faces) text = faces === all ? `이 쪽은 모두 프로필 사진이라 비어 보여요.${more ? ' ‘다음’에 더 있어요.' : ''}` : `이 쪽에서 프로필 사진 ${faces}장을 뺐어요.`;
+        if (mode === 'only' && !faces) text = more ? '이 쪽에는 프로필 사진이 없어요. ‘다음’에 더 있을 수 있어요.' : '이 분류에는 프로필 사진이 없어요.';
+      }
+      const p = row.querySelector('p');
+      if (p.textContent !== (hint || text)) p.textContent = hint || text;
+      p.hidden = !p.textContent;
+    };
+    const setMode = (next) => {
+      hint = '';
+      mode = next;
+      if (next !== 'only') { try { if (next === 'out') localStorage.setItem(KEEP, 'out'); else localStorage.removeItem(KEEP); } catch { /* 저장이 막혀 있으면 이번에만 */ } }
+      // 프로필 사진은 모두 포켓이 만든 그림이라, '전체'에서 이것만 볼 때는 훨씬 짧은 'Pocket' 분류로 옮겨 줌
+      if (next === 'only' && last === 3) { if (!borrowed) mine = PHONE; last = PHONE; pressScope(PHONE); }
+      paintFace();
+    };
+    const enterGallery = (view) => {
+      const bar = view.querySelector('.lp-chipbar');
+      const list = [...(bar?.children || [])].filter((b) => b.matches('.lp-chip'));
+      if (list.length !== 4) { gallery = null; return; } // 포켓이 바뀌어 모양이 다르면 손대지 않음
+      if (!gallery) last = mine;
+      gallery = view;
+      scopes = list;
+      const now = pressed(list);
+      if (now !== -1 && now !== last) { borrowed = true; last = now; } // 아무도 누르지 않았는데 바뀌었으면 포켓이 바꾼 것
+      if (view.querySelector('.lp-gallery-grid')) {
+        const row = make('div', 'paper-ext-face', { role: 'group', 'aria-label': '프로필 사진 나눠 보기' });
+        row.innerHTML = `<span>프로필 사진</span>${[['with', '같이'], ['out', '빼고'], ['only', '이것만']].map(([key, name]) => `<button type="button" class="lp-chip" data-face="${key}">${name}</button>`).join('')}<p role="status" hidden></p>`;
+        row.addEventListener('click', (e) => { const b = e.target.closest('[data-face]'); if (b) setMode(b.dataset.face); });
+        bar.after(row);
+      }
+      paintFace();
+    };
+    const leaveGallery = () => {
+      if (!gallery) return;
+      gallery = null;
+      hint = '';
+      mode = saved();
+      if (borrowed) { borrowed = false; pressScope(mine); } // 화면에서 떨어진 단추를 눌러 포켓이 기억하는 분류만 되돌림
+      last = mine;
+    };
+    const readScreen = () => {
+      const view = screen?.querySelector(':scope > [data-pocket-app]');
+      if (view?.dataset.pocketApp === 'gallery') enterGallery(view);
+      else if (view) leaveGallery();
+    };
+    const screens = new MutationObserver(readScreen);
+    offs.push(() => screens.disconnect());
+    const findScreen = () => {
+      if (screen?.isConnected) return;
+      const next = doc.querySelector('.lumiphone-shell > .lumiphone-screen');
+      if (!next || next === screen) return;
+      screens.disconnect();
+      screen = next;
+      screens.observe(screen, { childList: true }); // 포켓은 화면을 통째로 갈아 끼우므로 바로 아래만 봄
+      readScreen();
+    };
+    findScreen();
+    on(window, 'click', (e) => {
+      findScreen();
+      if (!screen?.isConnected) setTimeout(() => { if (!stopped) findScreen(); }, 0); // 휴대폰을 여는 첫 눌림
+      if (byUs || !gallery || !(e.target instanceof Element)) return;
+      const index = scopes.indexOf(e.target.closest('.lp-chip'));
+      if (index === -1) return;
+      hint = '';
+      last = index;
+      if (!borrowed) mine = index;
+    }, true);
+
+    /* 3. 연락처 사진을 바꾼 뒤: 갤러리에 남은 예전 사진을 정리할지 물어봄. 지우는 일은 포켓의 '사진 삭제'가 맡음 */
+    const idOf = (src) => /\/images\/([\w-]+)/.exec(src || '')?.[1] || '';
+    let swap = null; // 바꾸기 전의 사진: { id, name, none(정리할 사본이 없었음) }
+    const wait = (ms) => new Promise((done) => { setTimeout(done, ms); });
+    const until = async (ready) => { for (let i = 0; i < 80 && !stopped; i++) { const got = ready(); if (got) return got; await wait(50); } return null; };
+    const showOld = async (id) => {
+      if (!gallery) {
+        doc.querySelector('.lumiphone-screen .lp-camera-album')?.click();
+        if (!(await until(() => gallery))) return;
+      }
+      mode = 'only';
+      if (!id) hint = '맨 앞이 방금 저장한 사진이고, 그다음부터가 예전 사진이에요.';
+      if (last !== PHONE) { borrowed = true; last = PHONE; pressScope(PHONE); }
+      paintFace();
+      const missing = () => { hint = '예전 사진은 포켓이 따로 저장한 사본이 아니라서 그대로 뒀어요.'; paintFace(); };
+      for (let page = 0; id && page < 40; page++) {
+        const view = await until(() => gallery && !loading(gallery) && gallery);
+        if (!view) return;
+        const tile = [...view.querySelectorAll('.lp-gallery-item')].find((t) => idOf(t.querySelector('img')?.src) === id);
+        if (tile) {
+          // 직접 고른 그림을 프로필로 쓰던 것이면 지울 사본이 아니므로 그대로 둠
+          if (tile.matches(FACE)) { tile.scrollIntoView({ block: 'center' }); tile.click(); }
+          return;
+        }
+        const next = [...view.querySelectorAll('.lp-gallery-pagination button')].at(-1);
+        if (!next || next.disabled) return missing();
+        next.click();
+        await until(() => gallery !== view);
+      }
+    };
+    const askOld = ({ id, name }) => {
+      const dialog = openSheet('예전 프로필 사진', `<b class="paper-ext-sheet-title">예전 프로필 사진이 남아 있어요</b><p>${name ? `‘${esc(name)}’의` : '연락처의'} 사진을 바꿔도 전에 쓰던 사진은 갤러리에 그대로 있어요. 다른 채팅의 연락처나 NPC 보관함에서도 쓰는 사진이면 그대로 두세요.</p><div class="paper-ext-sheet-row"><button type="button" data-no>그대로 두기</button><button type="button" data-yes>예전 사진 보기</button></div>`, null);
+      dialog.querySelector('[data-yes]').addEventListener('click', () => { closeSheet(); showOld(id); });
+    };
+    let watching = null;
+    const stopWatching = () => { watching?.off(); watching = null; };
+    offs.push(stopWatching);
+    /** 포켓은 저장이 끝나면 누른 단추의 글을 '✓ Done'으로 바꿈. 화면이 새로 그려져 단추가 떨어져 나가도 글은 바뀜 */
+    const watchSaved = (button, before) => {
+      stopWatching();
+      const seen = new MutationObserver(() => {
+        if (!/^✓/.test(button.textContent)) return;
+        stopWatching();
+        askOld(before);
+        swap = { id: '', name: before.name }; // 같은 자리에서 또 바꾸면 방금 저장한 사진이 예전 사진이 됨
+      });
+      seen.observe(button, { childList: true, characterData: true, subtree: true });
+      const timer = setTimeout(stopWatching, 60000);
+      watching = { off: () => { seen.disconnect(); clearTimeout(timer); } };
+    };
+    on(window, 'click', (e) => {
+      const button = e.target instanceof Element ? e.target.closest('button') : null;
+      if (!button || button.disabled) return;
+      const editor = button.closest('.lp-contact-photo-editor');
+      if (editor) {
+        const img = editor.querySelector('.lp-avatar img');
+        // 포켓이 만든 프로필 사진은 한 변이 512를 넘지 않는 네모. 다른 그림을 쓰던 연락처면 묻지 않음
+        const copy = !!img && img.naturalWidth > 0 && img.naturalWidth === img.naturalHeight && img.naturalWidth <= 512;
+        const id = copy ? idOf(img.src) : '';
+        swap = { id, none: !id, name: button.closest('.lp-contact-create')?.querySelector('.lp-input')?.value.trim() || '' };
+        return;
+      }
+      if (!swap) return;
+      const framed = button.matches('.lp-camera-accept');
+      const chosen = button.matches('.lp-media-viewer .lp-gallery-actions .lp-button-primary') && /^Use for /.test(button.textContent);
+      if (!framed && !chosen) return;
+      const before = swap;
+      if (chosen && before.id && idOf(button.closest('.lp-media-viewer').querySelector('img')?.src) === before.id) return; // 같은 사진을 다시 고름
+      if (before.none) { swap = framed ? { id: '', name: before.name } : null; return; }
+      watchSaved(button, before);
+    }, true);
+  };
+  pocketHelp();
 
   /* ---------- 새 응답을 만들기 전에 확인 ---------- */
   let appAsks = false; // 앱의 "재생성 피드백"이 켜져 있으면 앱이 스스로 물어보므로 여기서는 묻지 않음
