@@ -139,7 +139,13 @@ const STYLE = `
 @media (pointer:coarse){
 .lumiphone-widget-root .lumiphone-app-view:not(.lp-launcher){-webkit-user-select:text;user-select:text}
 .lumiphone-widget-root .lumiphone-app-view :is(button,summary,select,label,[role="button"],[role="tab"],[role="switch"],[role="slider"],.lp-avatar,.lp-nav-subtitle){-webkit-user-select:none;user-select:none}
+/* 소셜 앱의 게시물은 투명한 "대화 열기" 단추가 글을 덮고 있어 길게 눌러도 글이 안 골라짐. 글만 단추 위로 올리고, 톡 누르면 아래 코드가 대화를 엶 */
+.lumiphone-widget-root .lp-social-open-discussion~.lp-social-post-body :is(.lp-social-post-text,.lp-social-post-title,.lp-social-photo-description,.lp-social-tags,.lp-social-quote){position:relative;z-index:2;cursor:pointer}
 }
+/* "모두 선택"을 누른 동안: 고르던 말풍선이나 카드 밖은 고를 수 없게 */
+html[data-paper-pick] :is(body,body *){-webkit-user-select:none!important;user-select:none!important}
+html[data-paper-pick] [data-paper-pick-box],html[data-paper-pick] [data-paper-pick-box] :not(:is(button,summary,select,label,[role="button"],[role="tab"],[role="switch"],[role="slider"]),:is(button,summary,select,label,[role="button"],[role="tab"],[role="switch"],[role="slider"]) *){-webkit-user-select:text!important;user-select:text!important}
+html[data-paper-pick] :is(.lp-bubble[data-paper-pick-box] .lp-bubble-time,.lp-social-post-body[data-paper-pick-box] .lp-social-post-actions,.lp-social-post-body[data-paper-pick-box] :is(.lp-social-post-actions *,img)){-webkit-user-select:none!important;user-select:none!important}
 .paper-ext-tools{display:inline-flex;align-items:center;white-space:nowrap}
 .paper-ext-count{font-size:11px;color:var(--lumiverse-text-muted);margin-right:4px}
 .paper-ext-star{display:grid;place-items:center;width:36px;height:36px;margin:0;padding:0;border:0;border-radius:10px;background:none;color:var(--lumiverse-text-muted);font-size:18px;line-height:1;cursor:pointer}
@@ -693,11 +699,102 @@ export function setup(ctx) {
     const el = e.target instanceof Element ? e.target : null;
     const phone = el?.closest('.lumiphone-widget-root');
     if (!phone || el.closest('.lumiphone-launcher')) return;
-    if (!el.closest(FIELD) && !overText(el, e.clientX, e.clientY)) return;
+    // "모두 선택" 바로 뒤에는 폰이 막대를 다시 띄우려고 누른 자리 없이 신호를 한 번 더 보냄
+    const again = pickBox && performance.now() - pickAt < 800 && el.contains(pickBox);
+    if (!again && !el.closest(FIELD) && !overText(el, e.clientX, e.clientY)) return;
     const keep = (ev) => ev.stopPropagation();
     phone.addEventListener('contextmenu', keep, { once: true });
     setTimeout(() => phone.removeEventListener('contextmenu', keep), 0);
   }, true);
+
+  // 폰의 "모두 선택"은 포켓 뒤에 가려진 본문까지 화면 전체를 고름. 포켓의 글을 고르던 중이면 그 글이 든 말풍선이나 카드만 골라지게,
+  // 고르기 직전에 나머지를 잠깐 막아 둠. 한 번 더 누르면 그 바깥 카드, 그다음은 포켓의 그 화면까지 넓어짐
+  let pickBox = null;
+  let pickAt = 0;
+  let pickText = 0;
+  const unpick = () => {
+    pickBox?.removeAttribute('data-paper-pick-box');
+    html.removeAttribute('data-paper-pick');
+    pickBox = null;
+  };
+  const clear = (color) => /^transparent$|^rgba\(.*,\s*0\)$|\/\s*0\)$/.test(color);
+  const looksLikeBox = (el) => {
+    if (el.matches('.lp-social-post-body,.lp-social-comment-text')) return true; // 게시물은 이름과 시각을 뺀 글만 먼저
+    const c = getComputedStyle(el);
+    if (c.display === 'inline' || c.display === 'contents') return false;
+    if (!clear(c.backgroundColor) || c.backgroundImage !== 'none' || c.boxShadow !== 'none') return true;
+    return ['Top', 'Right', 'Bottom', 'Left'].some((side) => parseFloat(c[`border${side}Width`]) > 0 && !clear(c[`border${side}Color`]));
+  };
+  const size = (el) => el.textContent.trim().length;
+  const boxAround = (from, more = 0) => {
+    const view = from.closest('.lumiphone-app-view') || from.closest('.lumiphone-widget-root');
+    for (let el = from; el && el !== view; el = el.parentElement) if (looksLikeBox(el) && size(el) > more) return el;
+    return view;
+  };
+  const pickedNode = () => {
+    const picked = doc.getSelection();
+    if (!picked || picked.isCollapsed || !picked.rangeCount) return null;
+    const node = picked.getRangeAt(0).commonAncestorContainer;
+    return node instanceof Element ? node : node.parentElement;
+  };
+  on(window, 'selectstart', (e) => {
+    if (e.target !== doc.body && e.target !== html) return; // 글자를 새로 고르기 시작한 것
+    const node = pickedNode();
+    let box = null;
+    if (node && pickBox?.isConnected) {
+      const whole = String(doc.getSelection()).trim().length >= pickText; // 손잡이로 줄였으면 같은 칸을 다시, 아니면 한 겹 넓게
+      box = !whole || pickBox.matches('.lumiphone-app-view') ? pickBox : boxAround(pickBox.parentElement, size(pickBox));
+    } else if (node?.closest('.lumiphone-widget-root')) box = boxAround(node);
+    unpick();
+    if (!box) return;
+    pickBox = box;
+    pickAt = performance.now();
+    pickText = Infinity;
+    box.setAttribute('data-paper-pick-box', '');
+    html.setAttribute('data-paper-pick', '');
+    setTimeout(() => {
+      if (pickBox === box) pickText = String(doc.getSelection()).trim().length;
+    }, 60);
+  }, true);
+  on(doc, 'selectionchange', () => {
+    if (pickBox && (!pickedNode() || !pickBox.isConnected)) unpick();
+  });
+  // 고른 채로 그 칸 바깥을 톡 누르면 풀고, 다른 글을 길게 누르면 그 글을 바로 새로 고를 수 있게 길게 누르기가 끝나기 전에 풀어 둠
+  let holdTimer = 0;
+  let holdAt = null;
+  const letGo = () => {
+    clearTimeout(holdTimer);
+    holdAt = null;
+  };
+  const drop = () => {
+    letGo();
+    if (!pickBox) return;
+    doc.getSelection()?.removeAllRanges();
+    unpick();
+  };
+  on(window, 'pointerdown', (e) => {
+    letGo();
+    if (pickBox && !pickBox.isConnected) unpick();
+    if (!pickBox || pickBox.contains(e.target)) return;
+    holdAt = [e.clientX, e.clientY];
+    holdTimer = setTimeout(drop, 260);
+  }, true);
+  on(window, 'pointermove', (e) => {
+    if (holdAt && Math.hypot(e.clientX - holdAt[0], e.clientY - holdAt[1]) > 12) letGo();
+  }, { capture: true, passive: true });
+  on(window, 'pointerup', () => holdAt && drop(), true);
+  on(window, 'pointercancel', letGo, true);
+  offs.push(letGo, unpick);
+
+  // 소셜 앱의 게시물 글을 톡 누르면 원래대로 대화가 열리게(글이 단추 위로 올라와 있음). 글을 고르고 있었으면 고른 것만 풀림
+  let wasPicking = false;
+  on(window, 'pointerdown', () => { wasPicking = !!pickedNode(); }, true);
+  on(window, 'click', (e) => {
+    const text = e.target instanceof Element && e.target.closest('.lumiphone-widget-root .lp-social-post-body');
+    if (!text || e.target.closest('button,a,input,textarea,select,label,summary,[role="button"],.lp-social-post-actions') || !matchMedia('(pointer:coarse)').matches) return;
+    const open = e.target.closest('.lp-social-post')?.querySelector(':scope > .lp-social-open-discussion');
+    if (open && !wasPicking && !pickedNode()) open.click();
+  });
 
   /* ---------- 포켓: 색 고르는 창과 갤러리의 프로필 사진 ---------- */
   // 포켓(Pocket-KO 0.6.0)의 파일, 설정, 저장 내용은 바꾸지 않음. 포켓이 만든 칸과 단추를 사람 대신 채우거나 누를 뿐이고, AI 모델은 부르지 않음
