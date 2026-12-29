@@ -1,0 +1,13 @@
+{
+  "version": "0.2.0",
+  "name": "포켓 본편 글 줄이기",
+  "identifier": "pocket_story_brief",
+  "author": "Paper Rosewood",
+  "github": "https://github.com/ddthat2334-wq/paper-rosewood-helper",
+  "homepage": "https://github.com/ddthat2334-wq/paper-rosewood-helper",
+  "description": "포켓이 본편에 함께 보내는 긴 영어 지침을 짧은 글로 바꿔서 토큰을 아낍니다. 포켓의 문자, 연락처, 사진은 그대로 둡니다.",
+  "permissions": ["interceptor"],
+  "entry_backend": "dist/backend.js",
+  "entry_frontend": "dist/frontend.js",
+  "minimum_lumiverse_version": "1.3.0"
+}
