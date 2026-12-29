@@ -400,21 +400,22 @@ export function setup(ctx) {
 
 
   /* ---------- 따로 감싸인 확장 화면에 테마 입히기 ---------- */
-  // 익명 커뮤니티와 사이드 스토리는 화면을 섀도 DOM에 넣어 두어서 테마 CSS가 닿지 않음.
-  // 테마 CSS에서 그 화면의 id로 시작하는 규칙만 골라 그 안에 더해 줌. 확장이 만든 것은 고치지 않고, 테마를 끄면 원래 모습으로 돌아감
-  const SHELLS = ['acm-root-v2', 'st-sidestory-root'];
+  // 익명 커뮤니티와 사이드 스토리의 화면, 본문에 뜨는 포켓의 메시지와 전화 카드는 섀도 DOM에 들어 있어서 테마 CSS가 닿지 않음.
+  // 테마 CSS에서 그 화면을 가리키는 규칙만 골라 그 안에 더해 줌. 확장이 만든 것은 고치지 않고, 테마를 끄면 원래 모습으로 돌아감
+  const SHELLS = ['#acm-root-v2', '#st-sidestory-root', 'pocket-inline-ui'];
   const TOWN = 'data-paper-town';
   const themeStyle = () => doc.getElementById('lumiverse-user-css');
-  const shells = new Map(SHELLS.map((id) => [id, { sheet: null, root: null }]));
+  // hosts: 화면을 담은 칸들. 포켓 카드는 한 채팅에 여러 장이고 스크롤할 때 생겼다 없어지므로 늘 최신인 목록을 씀
+  const shells = new Map(SHELLS.map((name) => [name, { sheet: null, roots: new Set(), hosts: name[0] === '#' ? () => [doc.getElementById(name.slice(1))] : ((list) => () => list)(doc.getElementsByTagName(name)) }]));
   let themed = false;
-  const pull = (rules, id) => {
-    const name = new RegExp(`#${id}((?:\\[[^\\]]*\\])*)`, 'g');
+  const pull = (rules, host) => {
+    const name = new RegExp(`(?<![\\w-])${host}((?:\\[[^\\]]*\\])*)(?![\\w-])`, 'g');
     let out = '';
     for (const rule of rules) {
       if (rule.selectorText !== undefined) {
-        if (rule.selectorText.includes(`#${id}`)) out += rule.cssText.replace(name, (_, attr) => (attr ? `:host(${attr})` : ':host')) + '\n';
+        if (rule.selectorText.includes(host)) out += rule.cssText.replace(name, (_, attr) => (attr ? `:host(${attr})` : ':host')) + '\n';
       } else if (rule.cssRules) {
-        const inner = pull(rule.cssRules, id);
+        const inner = pull(rule.cssRules, host);
         if (inner) out += `${rule.cssText.slice(0, rule.cssText.indexOf('{') + 1)}${inner}}\n`;
       }
     }
@@ -424,23 +425,23 @@ export function setup(ctx) {
     let rules = [];
     try { rules = themeStyle()?.sheet?.cssRules || []; } catch { /* 읽을 수 없으면 입히지 않음 */ }
     themed = rules.length > 0 && getComputedStyle(html).getPropertyValue('--p-rose').trim() !== '';
-    for (const [id, shell] of shells) {
+    for (const [name, shell] of shells) {
       shell.sheet ||= new CSSStyleSheet();
-      shell.sheet.replaceSync(`:host([${TOWN}]) .launcher{display:none !important;}\n${themed ? pull(rules, id) : ''}`);
+      shell.sheet.replaceSync(`:host([${TOWN}]) .launcher{display:none !important;}\n${themed ? pull(rules, name) : ''}`);
     }
   };
   const dress = () => {
-    for (const [id, shell] of shells) {
-      const root = doc.getElementById(id)?.shadowRoot || null;
-      if (root === shell.root) continue;
-      shell.root = root;
-      if (root) root.adoptedStyleSheets = [...root.adoptedStyleSheets.filter((x) => x !== shell.sheet), shell.sheet];
+    for (const shell of shells.values()) {
+      const now = new Set();
+      for (const host of shell.hosts()) if (host?.shadowRoot) now.add(host.shadowRoot);
+      for (const root of now) if (!root.adoptedStyleSheets.includes(shell.sheet)) root.adoptedStyleSheets = [...root.adoptedStyleSheets, shell.sheet];
+      shell.roots = now;
     }
   };
   const undress = () => {
     for (const shell of shells.values()) {
-      if (shell.root) shell.root.adoptedStyleSheets = shell.root.adoptedStyleSheets.filter((x) => x !== shell.sheet);
-      shell.root = null;
+      for (const root of shell.roots) root.adoptedStyleSheets = root.adoptedStyleSheets.filter((x) => x !== shell.sheet);
+      shell.roots = new Set();
     }
   };
   const themeWatch = new MutationObserver((records) => {
@@ -453,11 +454,12 @@ export function setup(ctx) {
   // 커뮤니티 아이콘: 누르면 확장이 만든 단추를 대신 눌러 줌. 확장 설정에서 "떠 있는 버튼 표시"를 끄면 이 아이콘도 숨김
   const town = make('button', 'paper-ext-town', { type: 'button', title: '커뮤니티 열기', 'aria-label': '커뮤니티 열기' });
   town.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"/><path d="M8 9h8M8 12h5"/></svg>';
-  const launcher = () => shells.get('acm-root-v2').root?.querySelector('.launcher');
+  const townHost = () => doc.getElementById('acm-root-v2');
+  const launcher = () => townHost()?.shadowRoot?.querySelector('.launcher');
   on(town, 'click', () => launcher()?.click());
   let townSlot = null;
   const syncTown = () => {
-    const host = shells.get('acm-root-v2').root?.host;
+    const host = townHost();
     const want = themed && !!launcher() && host.getAttribute('data-lv-launcher') !== 'off';
     if (want) {
       townSlot ||= ctx.ui.mount('chat_header_left');
@@ -804,7 +806,7 @@ export function setup(ctx) {
     if (stopped) return;
     closeAsk();
     stopped = true;
-    shells.get('acm-root-v2').root?.host.removeAttribute(TOWN);
+    townHost()?.removeAttribute(TOWN);
     town.remove();
     undress();
     for (const off of offs.splice(0).reverse()) { try { off(); } catch { /* 이미 정리됨 */ } }
