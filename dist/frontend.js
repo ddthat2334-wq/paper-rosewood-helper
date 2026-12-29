@@ -1,6 +1,7 @@
 /* Paper Rosewood 도우미 (루미버스 확장 프로그램, 화면 쪽 코드만 있음)
    - 입력한 글자 수와 별표(*) 단추, AI 답변 글자 수와 날짜
-   - 새 응답을 만들기 전에 확인 창: 리롤 아이콘, 옆으로 밀기, 길게 누르기, + 메뉴의 재생성
+   - 새 응답을 만들기 전에 확인 창: 옆으로 밀기, 화살표 길게 누르기, + 메뉴의 재생성
+   - + 메뉴의 재생성을 눌러도 원래 답변을 지우지 않고 새 응답을 하나 더하게 함
    - 이어쓰기 전에 고르는 창: 마지막 답변 끝에 붙일지, 새 답변으로 이어 갈지
    - 토큰 영수증 확장의 화면에서 모델 이름을 짧게 보임(그 확장의 파일, 계산, 설정은 건드리지 않음)
    - 전체 턴수와 모델 이름을 테마에 정확하게 알려 줌
@@ -163,7 +164,7 @@ dialog.paper-ext-ask[open]{display:grid;place-items:center;background:var(--p-sc
 .paper-ext-ask-icon{display:grid;place-items:center;width:42px;height:42px;margin:0 auto 15px;border-radius:50%;background:var(--p-blush,color-mix(in srgb,var(--lumiverse-primary) 16%,transparent));color:var(--p-rose,var(--lumiverse-primary))}
 .paper-ext-ask-icon svg{width:18px;height:18px}
 .paper-ext-ask b{display:block;font-size:16.5px;line-height:22px;font-weight:700;letter-spacing:-.3px}
-.paper-ext-ask p{margin:6px 0 17px;font-size:12.5px;line-height:18px;color:var(--p-muted-ui,var(--lumiverse-text-muted))}
+.paper-ext-ask p{margin:6px 0 17px;font-size:12.5px;line-height:18px;color:var(--p-muted-ui,var(--lumiverse-text-muted));word-break:keep-all;text-wrap:balance}
 .paper-ext-ask-row{display:flex;gap:10px}
 .paper-ext-ask-row button{flex:1 1 0;height:42px;margin:0;padding:0;border:0;border-radius:12px;font:500 14.5px/20px var(--p-ui,var(--lumiverse-font-family,inherit));cursor:pointer;-webkit-tap-highlight-color:transparent}
 .paper-ext-ask-row [data-no]{background:var(--p-ask-no,color-mix(in srgb,var(--lumiverse-text) 9%,transparent));color:var(--p-ink,var(--lumiverse-text))}
@@ -1277,7 +1278,8 @@ export function setup(ctx) {
     return true;
   }
 
-  const askNew = (id) => openAsk('현재 모델로 새로운 응답을 생성합니다.', () => {
+  const KEEPS = '지금 답변은 남겨 두고 새 응답을 더 만듭니다.';
+  const askNew = (id) => openAsk(KEEPS, () => {
     const next = doc.querySelector(`${CARD}[data-message-id="${CSS.escape(id)}"] ${NEXT}`);
     if (next && !next.disabled && makesNew(next)) press(next);
   });
@@ -1285,10 +1287,40 @@ export function setup(ctx) {
     const next = doc.querySelector(`${CARD}[data-message-id="${CSS.escape(id)}"] ${NEXT}`);
     if (next && !next.disabled && isLatest(next)) press(next, { ctrlKey: true });
   });
-  const askRegen = () => openAsk('현재 모델로 새로운 응답을 생성합니다.', () => {
-    const button = doc.querySelector(REGEN);
-    if (button) press(button);
-  });
+  /* 메뉴의 재생성: 앱은 마지막 답변을 만들어 둔 응답까지 모두 지우고 새로 씀. 대신 그 답변의 화살표를 눌러, 원래 답변을 남긴 채 새 응답을 하나 더함 */
+  const pause = (ms) => new Promise((done) => { setTimeout(done, ms); });
+  const nextIn = (id) => doc.querySelector(`${CARD}[data-message-id="${CSS.escape(id)}"] ${NEXT}`);
+  const shown = (next) => numbers(next.closest('[data-component="SwipeControls"]'))?.now;
+  const pressRegen = () => { const button = doc.querySelector(REGEN); if (button) press(button); };
+  const addReply = async (id) => {
+    const still = () => !stopped && ctx.messages.getLatestMessageId() === id;
+    let next = nextIn(id);
+    // 위로 올려 읽는 중이면 마지막 답변이 화면에 그려져 있지 않으므로, 맨 아래로 내려가 그려질 때까지 기다림
+    for (let i = 0; !next && still() && i < 40; i++) {
+      const list = doc.querySelector('[data-component="MessageList"]');
+      if (list) list.scrollTop = list.scrollHeight;
+      await pause(50);
+      next = nextIn(id);
+    }
+    if (!still()) return;
+    if (!next) { openAsk('마지막 답변의 화살표를 찾지 못했어요. 확인을 누르면 지금 답변을 지우고 새로 씁니다.', () => { if (still()) pressRegen(); }); return; }
+    // 화살표는 마지막 응답에서만 새로 만들므로, 앞의 응답을 보고 있었으면 먼저 마지막까지 넘김
+    while (next && still() && !next.disabled) {
+      if (makesNew(next)) { press(next); return; }
+      const before = shown(next);
+      press(next);
+      for (let i = 0; next && shown(next) === before && i < 60 && still(); i++) { await pause(50); next = nextIn(id); }
+      if (!next || shown(next) === before) return; // 넘어가지 않으면 그대로 둠
+    }
+  };
+  /** 가로챘으면 true. 마지막이 내 글이면 지울 답변이 없으므로 앱이 하던 대로 */
+  const askRegen = () => {
+    const last = ctx.messages.getRecent(1).at(-1);
+    const run = last && last.is_user !== true ? () => void addReply(last.id) : pressRegen;
+    if (appAsks) { if (run === pressRegen) return false; run(); return true; } // 새 응답을 만들 때 앱이 스스로 물어봄
+    openAsk(run === pressRegen ? '현재 모델로 새로운 응답을 생성합니다.' : KEEPS, run);
+    return true;
+  };
 
   const hold = { timer: 0, x: 0, y: 0, fired: false };
   const endHold = () => { clearTimeout(hold.timer); hold.timer = 0; };
@@ -1314,6 +1346,7 @@ export function setup(ctx) {
   on(window, 'click', (e) => {
     if (skip) return;
     if (e.target instanceof Element && e.target.closest(CONT)) { if (askContinue()) stop(e); return; }
+    if (e.target instanceof Element && e.target.closest(REGEN)) { if (askRegen()) stop(e); return; }
     if (appAsks) return;
     const next = nextOf(e);
     if (next) {
@@ -1321,9 +1354,7 @@ export function setup(ctx) {
       const id = next.closest('[data-message-id]')?.dataset.messageId;
       if ((e.ctrlKey || e.metaKey) && isLatest(next)) { stop(e); askBehind(id); }
       else if (makesNew(next)) { stop(e); askNew(id); }
-      return;
     }
-    if (e.target instanceof Element && e.target.closest(REGEN)) { stop(e); askRegen(); }
   }, true);
 
   // 옆으로 밀기: 앱이 밀기로 받아들인 움직임(움직임을 막아 둠)만 보고, 새 응답이 만들어질 때만 가로챔
