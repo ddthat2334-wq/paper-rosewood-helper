@@ -4,6 +4,7 @@
    - 이어쓰기 전에 고르는 창: 마지막 답변 끝에 붙일지, 새 답변으로 이어 갈지
    - 토큰 영수증 확장의 화면에서 모델 이름을 짧게 보임(그 확장의 파일, 계산, 설정은 건드리지 않음)
    - 전체 턴수와 모델 이름을 테마에 정확하게 알려 줌
+   - 위로 올려 읽는 동안 지난 메시지의 높이가 늦게 바뀌어도 읽던 자리를 지켜 줌
    권한을 쓰지 않고, 아무것도 밖으로 보내지 않으며, 대화 글을 저장하지 않음 */
 
 const FLAG = 'data-paper-ext';
@@ -435,6 +436,68 @@ export function setup(ctx) {
   });
   observer.observe(doc.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['data-part', 'data-message-id', 'disabled'] });
   offs.push(() => observer.disconnect());
+
+  /* ---------- 읽던 자리 지키기 ---------- */
+  // 위로 올려 읽는 동안 화면 위쪽에 있는 메시지의 높이가 늦게 바뀌면(번역, 상태창, 그림), 앱은 그만큼 자리를 옮겨 주지 않아서
+  // 읽던 글이 저절로 밀려남. 읽던 메시지의 자리가 바뀐 만큼만 스크롤을 옮겨, 보던 글이 그 자리에 있게 함
+  const keepPlace = () => {
+    const LIST = '[data-component="MessageList"]';
+    if (/iP(hone|od|ad)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 0)) return; // 아이폰은 앱이 따로 다룸
+    let mark = null; // 지금 읽는 메시지: { list, row, start, top }
+    let byHand = false; // 손가락이나 휠로 움직이는 중인가(앱이 스스로 옮기는 때는 건드리지 않음)
+    let upAt = 0; // 마지막으로 위로 움직인 때
+    const startOf = (row) => Number.parseFloat(row.style.top);
+    const remember = (list) => {
+      const top = list.scrollTop;
+      let row = null;
+      let start = -1;
+      for (const el of list.querySelectorAll('[data-virtual-index]')) {
+        const at = startOf(el);
+        if (at <= top + 1 && at > start) { row = el; start = at; }
+      }
+      mark = row ? { list, row, start, top } : null;
+    };
+    const fix = () => {
+      const m = mark;
+      if (!m || !byHand || performance.now() - upAt > 700) return;
+      if (!m.row.isConnected || !m.list.isConnected) { mark = null; return; }
+      const start = startOf(m.row);
+      if (!(Math.abs(start - m.start) >= 1)) return;
+      const top = m.list.scrollTop;
+      // 앱이 스스로 옮긴 만큼은 빼고, 모자란 만큼만
+      const missing = (start - m.start) - (top - m.top);
+      if (Math.abs(missing) >= 2) m.list.scrollTop = top + missing;
+      remember(m.list);
+    };
+    const moves = new MutationObserver((records) => {
+      if (mark && records.some((r) => r.target.dataset?.virtualIndex !== undefined)) fix();
+    });
+    let watched = null;
+    const watch = (list) => {
+      const space = list.querySelector('[data-virtual-index]')?.parentElement;
+      if (!space || space === watched) return;
+      moves.disconnect();
+      watched = space;
+      moves.observe(space, { subtree: true, attributes: true, attributeFilter: ['style'] });
+    };
+    offs.push(() => moves.disconnect());
+    const begin = (e) => {
+      const list = e.target instanceof Element ? e.target.closest(LIST) : null;
+      byHand = !!list;
+      if (!list) { mark = null; return; }
+      watch(list);
+      remember(list);
+    };
+    on(window, 'touchstart', begin, { capture: true, passive: true });
+    on(window, 'wheel', begin, { capture: true, passive: true });
+    on(window, 'keydown', () => { byHand = false; mark = null; }, true);
+    on(doc, 'scroll', (e) => {
+      if (!byHand || !(e.target instanceof Element) || !e.target.matches(LIST)) return;
+      if (mark?.list === e.target && e.target.scrollTop < mark.top) upAt = performance.now();
+      remember(e.target);
+    }, { capture: true, passive: true });
+  };
+  keepPlace();
 
   /* ---------- 새 응답을 만들기 전에 확인 ---------- */
   let appAsks = false; // 앱의 "재생성 피드백"이 켜져 있으면 앱이 스스로 물어보므로 여기서는 묻지 않음
