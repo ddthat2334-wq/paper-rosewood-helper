@@ -9,6 +9,7 @@
    - 익명 커뮤니티와 사이드 스토리 확장의 화면에 테마의 색과 글꼴이 닿게 하고, 본문 위에 뜨던 커뮤니티 단추를
      맨 윗줄의 작은 아이콘으로 옮김(그 확장들의 파일, 기능, 설정은 건드리지 않음)
    - 메인 화면에 대화방 목록을 바로 보임. 캐릭터 그림으로 보는 원래 화면은 단추 하나로 돌아감
+   - 서랍의 많은 메뉴를 한 화면에 종류별로 펼쳐 고르게 하고, 윗줄에는 최근에 쓴 메뉴를 둠(앱의 탭을 대신 눌러 줄 뿐, 없애거나 옮기지 않음)
    - 익명 커뮤니티의 게시판에서 관리 단추들을 한 화면에 모아 두고 평소에는 글만 보이게 함
    - 포켓에서 폰의 하얀 색상 창 대신 휴대폰 테마를 따르는 색 고르는 창을 띄우고, 갤러리의 프로필 사진을 나눠 보게 함
    권한을 쓰지 않고, 아무것도 밖으로 보내지 않으며, 대화 글을 저장하지 않음 */
@@ -58,6 +59,37 @@ export function starOpen(text, caret) {
 }
 
 const two = (n) => String(n).padStart(2, '0');
+
+/* ---------- 서랍의 메뉴 ---------- */
+/** 메뉴 이름: 앱이 적어 둔 긴 이름에서 괄호를 뺀 것. 그래도 길면 탭에 보이던 짧은 이름 */
+export function tabName(title, short) {
+  const long = String(title || '').replace(/\s*\([^)]*\)/g, '').trim();
+  const brief = String(short || '').trim();
+  const korean = (t) => /[가-힣]/.test(t);
+  const wide = [...long].reduce((n, c) => n + (korean(c) ? 2 : 1), 0);
+  if (!brief) return long;
+  return long && wide <= 13 && (korean(long) || !korean(brief)) ? long : brief;
+}
+const FIRST_PINS = ['loom', 'characters', 'lorebook', 'spindle'];
+/** 윗줄의 네 칸. pins: 칸에 놓인 순서, used: 최근에 쓴 순서, all: 지금 있는 메뉴, now: 지금 열린 메뉴 */
+export function pickPins({ pins = [], used = [] }, all, now) {
+  const size = Math.min(4, all.length);
+  const spare = [...FIRST_PINS, ...all].filter((k) => all.includes(k));
+  const slots = [];
+  for (let i = 0; i < size; i++) {
+    const k = pins[i];
+    slots.push(k && all.includes(k) && !slots.includes(k) ? k : null);
+  }
+  for (let i = 0; i < size; i++) slots[i] ||= spare.find((k) => !slots.includes(k) && k !== now);
+  let order = [...used.filter((k, i) => slots.includes(k) && used.indexOf(k) === i)];
+  order.push(...slots.filter((k) => !order.includes(k)));
+  if (now && !slots.includes(now)) {
+    const oldest = order.pop();
+    slots[slots.indexOf(oldest)] = now;
+  }
+  if (now) order = [now, ...order.filter((k) => k !== now)];
+  return { pins: slots, used: order };
+}
 export function shortDate(ms) {
   const d = new Date(ms);
   return `${MONTH[d.getMonth()]} ${d.getDate()}, ${two(d.getHours())}:${two(d.getMinutes())}`;
@@ -671,6 +703,8 @@ export function setup(ctx) {
   const shells = new Map(SHELLS.map((name) => [name, { sheet: null, roots: new Set(), hosts: name[0] === '#' ? () => [doc.getElementById(name.slice(1))] : ((list) => () => list)(doc.getElementsByTagName(name)) }]));
   let themed = false;
   let boardStyled = false; // 테마에 게시판 관리 화면의 모양이 있는가(v29부터)
+  const narrow = matchMedia('(max-width: 600px)');
+  let menuLook = ''; // 테마가 바라는 서랍 메뉴의 모양(v30부터). bar: 윗줄에 최근 메뉴, first: ≡를 누르면 전체 메뉴부터
   const pull = (rules, host) => {
     const name = new RegExp(`(?<![\\w-])${host}((?:\\[[^\\]]*\\])*)(?![\\w-])`, 'g');
     let out = '';
@@ -689,6 +723,7 @@ export function setup(ctx) {
     try { rules = themeStyle()?.sheet?.cssRules || []; } catch { /* 읽을 수 없으면 입히지 않음 */ }
     themed = rules.length > 0 && getComputedStyle(html).getPropertyValue('--p-rose').trim() !== '';
     boardStyled = themed && (themeStyle().textContent || '').includes('[data-paper-board');
+    menuLook = themed ? /^(bar|first)$/.exec(getComputedStyle(html).getPropertyValue('--p-menu').trim())?.[0] || '' : '';
     for (const [name, shell] of shells) {
       shell.sheet ||= new CSSStyleSheet();
       shell.sheet.replaceSync(`:host([${TOWN}]) .launcher{display:none !important;}\n${themed ? pull(rules, name) : ''}`);
@@ -730,7 +765,7 @@ export function setup(ctx) {
       if (town.parentElement !== townSlot) townSlot.append(town);
     } else town.remove();
     // 채팅방이 아닌 화면에는 맨 윗줄이 없으므로, 거기서는 확장의 단추를 그대로 둠
-    host?.toggleAttribute(TOWN, want && town.isConnected);
+    host?.toggleAttribute(TOWN, want && (town.isConnected || (narrow.matches && !!ctx.state.get('ui.drawer')?.open)));
   };
 
   /* ---------- 메인 화면의 대화 목록 ---------- */
@@ -878,6 +913,190 @@ export function setup(ctx) {
   offs.push(ctx.state.subscribe('ui.activeModal', () => { if (home.on) readSoon(250); }));
   for (const type of ['CHAT_DELETED', 'CHARACTER_EDITED']) offs.push(ctx.events.on(type, () => { if (home.on) readSoon(200); }));
 
+  /* ---------- 서랍의 메뉴: 한 화면에 펼쳐 고르기 ---------- */
+  // 테마가 모양을 정해 둔 때에, 폭이 좁은 화면에서만. 앱의 탭 단추는 그대로 두고, 여기서 고르면 그 단추를 대신 누름.
+  // 그래서 탭 순서 바꾸기, 숨기기, 폴더, 길게 눌러 나오는 메뉴도 앱의 것이 그대로 쓰임
+  const MENU = 'data-paper-menu';
+  const MENU_OPEN = 'data-paper-menu-open';
+  const PIN = 'data-paper-pin';
+  const MENU_KEEP = 'paper-rosewood-menu';
+  const KINDS = [
+    ['이야기', ['profile', 'characters', 'personas', 'multiplayer', 'branches']],
+    ['AI 설정', ['connections', 'loom', 'presets', 'prompt', 'council']],
+    ['기억과 자료', ['lorebook', 'worldinfo', 'cortex', 'databank', 'summary']],
+    ['도구와 꾸미기', ['weaver', 'create', 'browser', 'imagegen', 'regex', 'wallpaper', 'theme']],
+  ];
+  const GRID9 = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="6.5" height="6.5" rx="1.6"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.6"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.6"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.6"/></svg>';
+  const drawer = () => doc.querySelector('[data-lumiverse-surface="viewport-drawer"]');
+  const menuTabs = () => [...(drawer()?.querySelectorAll('[class*="_tabList_"] button[data-tab-id]') || [])];
+  const menuKey = (id) => /^(spindle:.*:tab:.*):\d+$/.exec(id)?.[1] ?? id; // 확장 탭의 끝 번호는 켤 때마다 바뀜
+  const menuBox = make('nav', 'paper-ext-menu', { 'aria-label': '전체 메뉴' });
+  const menuAll = make('button', 'paper-ext-all', { type: 'button', title: '전체 메뉴', 'aria-label': '전체 메뉴', 'aria-expanded': 'false' });
+  const CROSS = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+  const faceMenu = (open) => { menuAll.innerHTML = open ? `${CROSS}<span>닫기</span>` : `${GRID9}<span>전체</span>`; menuAll.title = open ? '전체 메뉴 닫기' : '전체 메뉴'; menuAll.setAttribute('aria-label', menuAll.title); };
+  faceMenu(false);
+  const menu = { look: '', open: false, tapped: 0, pins: [], used: [], order: [], moving: false };
+  try {
+    const kept = JSON.parse(localStorage.getItem(MENU_KEEP) || '{}');
+    const keys = (x) => Array.isArray(x) && x.every((k) => typeof k === 'string');
+    if (keys(kept.pins) && keys(kept.used) && keys(kept.order)) Object.assign(menu, { pins: kept.pins, used: kept.used, order: kept.order });
+  } catch { /* 저장이 막혀 있으면 처음 모양으로 */ }
+  const keepMenu = () => { try { localStorage.setItem(MENU_KEEP, JSON.stringify({ pins: menu.pins, used: menu.used, order: menu.order })); } catch { /* 이번에만 */ } };
+  const drawerNow = () => ctx.state.get('ui.drawer') || {};
+  const setMenu = (open) => {
+    menu.open = open && !!menu.look;
+    if (menu.open) drawMenu();
+    drawer()?.toggleAttribute(MENU_OPEN, menu.open);
+    faceMenu(menu.open);
+    menuAll.setAttribute('aria-expanded', String(menu.open));
+    menuTitle()?.setAttribute('aria-expanded', String(menu.open));
+    if (menu.open) menuBox.scrollTop = 0;
+  };
+  const menuTitle = () => (menu.look === 'first' ? drawer()?.querySelector('[class*="_panelTitle_"]') : null);
+  // 확장의 탭은 앱을 켤 때마다 먼저 준비된 것부터 줄을 서므로, 처음 본 순서를 기억해 늘 같은 자리에 보임. 순서를 직접 바꾼 뒤에는 그 순서를 새로 기억함
+  const learnOrder = (again) => {
+    const keys = menuTabs().map((b) => menuKey(b.dataset.tabId)).filter((k) => k.startsWith('spindle:'));
+    const next = again ? [...keys, ...menu.order.filter((k) => !keys.includes(k))] : [...menu.order, ...keys.filter((k) => !menu.order.includes(k))];
+    if (next.join() === menu.order.join()) return;
+    menu.order = next;
+    keepMenu();
+  };
+  function drawMenu() {
+    learnOrder(false);
+    const rank = (b) => { const k = menuKey(b.dataset.tabId); return k.startsWith('spindle:') ? menu.order.indexOf(k) : -1; };
+    const buttons = menuTabs().map((b, i) => [b, rank(b), i]).sort((a, b) => a[1] - b[1] || a[2] - b[2]).map((x) => x[0]);
+    const now = menuKey(drawerNow().tabId || 'profile');
+    const left = new Set(buttons);
+    const groups = [];
+    const take = (name, list) => { for (const b of list) left.delete(b); if (list.length) groups.push([name, list]); };
+    // 따로 만든 폴더가 있으면 그 묶음을 그대로 먼저 보임
+    for (const slot of drawer().querySelectorAll('[data-drawer-folder-slot]')) {
+      const name = slot.querySelector('button[aria-controls]')?.title.replace(/ · \d+ tabs?$/, '').replace(/^Folder$/, '폴더') || '폴더';
+      take(name, buttons.filter((b) => slot.contains(b)));
+    }
+    // 안 쓰는 탭을 숨겨서 몇 개 안 남았으면 잘게 나누지 않음
+    const known = buttons.filter((b) => left.has(b) && KINDS.some(([, ids]) => ids.includes(b.dataset.tabId)));
+    if (known.length <= 12) take('루미버스', known);
+    else for (const [name, ids] of KINDS) take(name, known.filter((b) => ids.includes(b.dataset.tabId)));
+    menuBox.toggleAttribute('data-roomy', buttons.length <= 24);
+    take('확장', buttons.filter((b) => left.has(b) && (b.dataset.tabId === 'spindle' || b.dataset.tabId.startsWith('spindle:'))));
+    take('그 밖', [...left]);
+    menuBox.replaceChildren(...groups.map(([name, list]) => {
+      const group = make('section', 'paper-ext-kind');
+      const head = ctx.dom.createElement('h3');
+      head.textContent = name;
+      const row = make('div', 'paper-ext-kind-row');
+      row.append(...list.map((b) => {
+        const tile = make('button', 'paper-ext-tile', { type: 'button', 'data-tab': b.dataset.tabId });
+        if (menuKey(b.dataset.tabId) === now) tile.setAttribute('aria-current', 'page');
+        const icon = make('i', 'paper-ext-tile-icon', { 'aria-hidden': 'true' });
+        if (b.firstElementChild) icon.append(b.firstElementChild.cloneNode(true));
+        const badge = b.querySelector('[class*="_tabBadge_"]')?.textContent.trim();
+        if (badge) { const n = ctx.dom.createElement('b'); n.textContent = badge; icon.append(n); }
+        const text = ctx.dom.createElement('span');
+        text.textContent = tabName(b.title, b.querySelector('[class*="_tabLabel_"]')?.textContent);
+        tile.append(icon, text);
+        return tile;
+      }));
+      group.append(head, row);
+      return group;
+    }));
+  }
+  // 윗줄의 네 칸. 새로 고른 메뉴는 가장 오래 안 쓴 칸에 들어가고, 나머지 칸은 제자리에 있음
+  const pinTabs = () => {
+    if (!drawerNow().open) return;
+    const buttons = menuTabs();
+    const keys = buttons.map((b) => menuKey(b.dataset.tabId));
+    if (!keys.length) return;
+    const now = keys.find((k) => k === menuKey(drawerNow().tabId || 'profile')) || '';
+    // 확장의 탭은 앱이 켜진 뒤에 늦게 나타나므로, 잠깐 없는 메뉴도 고른 기록에는 남겨 둠
+    const next = pickPins(menu, [...new Set([...keys, ...menu.pins])], now);
+    if (JSON.stringify([next.pins, next.used]) !== JSON.stringify([menu.pins, menu.used])) {
+      Object.assign(menu, next);
+      keepMenu();
+    }
+    const { pins } = pickPins(menu, keys, now);
+    buttons.forEach((b, i) => {
+      const slot = b.closest('[data-drawer-drag-id]');
+      const at = String(pins.indexOf(keys[i]) + 1);
+      if (at === '0') slot?.removeAttribute(PIN);
+      else if (slot && slot.getAttribute(PIN) !== at) slot.setAttribute(PIN, at);
+    });
+  };
+  const menuOff = () => {
+    menu.look = '';
+    menu.open = false;
+    faceMenu(false);
+    const box = drawer();
+    box?.removeAttribute(MENU);
+    box?.removeAttribute(MENU_OPEN);
+    for (const el of box?.querySelectorAll(`[${PIN}]`) || []) el.removeAttribute(PIN);
+    const title = box?.querySelector('[class*="_panelTitle_"]');
+    for (const name of ['role', 'tabindex', 'aria-expanded']) title?.removeAttribute(name);
+    menuBox.remove();
+    menuAll.remove();
+  };
+  function syncMenu() {
+    const box = drawer();
+    const look = box && narrow.matches ? menuLook : '';
+    if (!look) { if (menu.look) menuOff(); return; }
+    if (menu.look && menu.look !== look) menuOff();
+    menu.look = look;
+    if (!box.contains(menuBox)) ctx.ui.mount('sidebar_top').append(menuAll, menuBox);
+    if (box.getAttribute(MENU) !== look) box.setAttribute(MENU, look);
+    // 순서를 옮기는 중에는 앱의 탭을 모두 펼쳐 놓으므로 닫아 둠
+    const moving = !!box.querySelector('[class*="_sidebarOrganizing_"]');
+    if (menu.open && moving) setMenu(false);
+    if (menu.moving && !moving) learnOrder(true);
+    menu.moving = moving;
+    if (box.hasAttribute(MENU_OPEN) !== menu.open) box.toggleAttribute(MENU_OPEN, menu.open);
+    const title = menuTitle();
+    if (title && title.getAttribute('role') !== 'button') { title.setAttribute('role', 'button'); title.tabIndex = 0; title.setAttribute('aria-expanded', String(menu.open)); }
+    pinTabs();
+  }
+  offs.push(menuOff);
+  on(narrow, 'change', () => syncMenu());
+  on(menuAll, 'click', () => setMenu(!menu.open));
+  on(menuBox, 'click', (e) => {
+    const id = e.target.closest('[data-tab]')?.dataset.tab;
+    const button = id && menuTabs().find((b) => b.dataset.tabId === id);
+    if (!button) return;
+    setMenu(false);
+    button.click();
+  });
+  // 길게 누르면 앱의 탭 메뉴(순서 바꾸기, 이름 숨기기, 탭 설정)가 그대로 나옴
+  on(menuBox, 'contextmenu', (e) => {
+    const id = e.target.closest('[data-tab]')?.dataset.tab;
+    const button = id && menuTabs().find((b) => b.dataset.tabId === id);
+    if (!button) return;
+    e.preventDefault();
+    button.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: e.clientX, clientY: e.clientY }));
+  });
+  on(doc, 'click', (e) => {
+    if (menu.look !== 'first' || !(e.target instanceof Element)) return;
+    if (e.target.closest('button[class*="_drawerTab_"]')) menu.tapped = drawerNow().open ? 0 : performance.now();
+    else if (e.target.closest('[class*="_panelTitle_"]') === menuTitle() && e.target.closest('[class*="_panelTitle_"]')) setMenu(!menu.open);
+  }, true);
+  on(doc, 'keydown', (e) => {
+    if (menu.open && e.key === 'Escape') { e.stopPropagation(); setMenu(false); return; }
+    if ((e.key === 'Enter' || e.key === ' ') && e.target === menuTitle() && menuTitle()) { e.preventDefault(); setMenu(!menu.open); }
+  }, true);
+  let menuModal = '';
+  offs.push(ctx.state.subscribe('ui.activeModal', (now) => {
+    const id = now?.activeModal || '';
+    if (menu.look && menuModal === 'configureTabs' && id !== menuModal) setTimeout(() => { if (!stopped && menu.look) { learnOrder(true); if (menu.open) drawMenu(); } }, 300);
+    menuModal = id;
+  }));
+  offs.push(ctx.state.subscribe('ui.drawer', (now) => {
+    syncTown(); // 서랍이 열려 있는 동안에는 떠 있는 커뮤니티 단추가 메뉴를 가리지 않게
+    if (!menu.look) return;
+    const byHand = now?.open && performance.now() - menu.tapped < 600;
+    menu.tapped = 0;
+    if (byHand) setMenu(true); // ≡로 열면 전체 메뉴부터. 다른 화면에서 바로 여는 설정은 그 화면부터
+    else if (menu.open) setMenu(false);
+    pinTabs();
+  }));
+
   /* ---------- 익명 커뮤니티의 게시판: 관리 단추 모아 두기 ---------- */
   // 게시판에 'list'를 적어 두면 테마가 관리 단추들을 숨기고, 톱니를 누르면 'tools'로 바꿔 그 단추들만 한 화면에 보임.
   // 확장의 단추를 새로 만들거나 옮기지 않음. 관리 화면에서 톱니를 한 번 더 누르면 확장의 원래 설정이 열림. 테마에 이 모양이 없으면 아무것도 하지 않음
@@ -931,6 +1150,7 @@ export function setup(ctx) {
     syncTown();
     syncBoard();
     syncHome();
+    syncMenu();
     pushValues();
   }
   const schedule = () => {
@@ -940,7 +1160,7 @@ export function setup(ctx) {
     waiting = true;
     setTimeout(sync, 120);
   };
-  const ours = (node) => (node.nodeType === 1 ? node : node.parentElement)?.closest('.paper-ext-meta,.paper-ext-tools,.paper-ext-home');
+  const ours = (node) => (node.nodeType === 1 ? node : node.parentElement)?.closest('.paper-ext-meta,.paper-ext-tools,.paper-ext-home,.paper-ext-menu');
   const observer = new MutationObserver((records) => {
     let relevant = false;
     let bill = false;
@@ -1766,7 +1986,7 @@ export function setup(ctx) {
     undress();
     for (const off of offs.splice(0).reverse()) { try { off(); } catch { /* 이미 정리됨 */ } }
     html.removeAttribute(FLAG);
-    for (const el of doc.querySelectorAll('.paper-ext-meta,.paper-ext-tools,.paper-ext-town,.paper-ext-paid,.paper-ext-usd,.paper-ext-note,.paper-ext-again,.paper-ext-home')) el.remove();
+    for (const el of doc.querySelectorAll('.paper-ext-meta,.paper-ext-tools,.paper-ext-town,.paper-ext-paid,.paper-ext-usd,.paper-ext-note,.paper-ext-again,.paper-ext-home,.paper-ext-menu,.paper-ext-all')) el.remove();
     for (const el of doc.querySelectorAll('[data-paper-pay]')) el.removeAttribute('data-paper-pay');
     for (const el of doc.querySelectorAll('[data-paper-swipe]')) el.removeAttribute('data-paper-swipe');
     for (const el of doc.querySelectorAll('[data-paper-model]')) el.removeAttribute('data-paper-model');
