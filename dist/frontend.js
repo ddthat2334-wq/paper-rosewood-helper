@@ -8,6 +8,8 @@
    - 위로 올려 읽는 동안 지난 메시지의 높이가 늦게 바뀌어도 읽던 자리를 지켜 줌
    - 익명 커뮤니티와 사이드 스토리 확장의 화면에 테마의 색과 글꼴이 닿게 하고, 본문 위에 뜨던 커뮤니티 단추를
      맨 윗줄의 작은 아이콘으로 옮김(그 확장들의 파일, 기능, 설정은 건드리지 않음)
+   - 메인 화면에 대화방 목록을 바로 보임. 캐릭터 그림으로 보는 원래 화면은 단추 하나로 돌아감
+   - 익명 커뮤니티의 게시판에서 관리 단추들을 한 화면에 모아 두고 평소에는 글만 보이게 함
    - 포켓에서 폰의 하얀 색상 창 대신 휴대폰 테마를 따르는 색 고르는 창을 띄우고, 갤러리의 프로필 사진을 나눠 보게 함
    권한을 쓰지 않고, 아무것도 밖으로 보내지 않으며, 대화 글을 저장하지 않음 */
 
@@ -137,6 +139,42 @@ export function chargeOf(message) {
 const usdText = (v) => `USD ${v.toFixed(v < 0.01 ? 6 : 4)}`;
 export const wonText = (v) => `₩${v.toLocaleString('ko-KR', { minimumFractionDigits: v < 1 ? 4 : v < 1000 ? 2 : 0, maximumFractionDigits: v < 1 ? 4 : v < 1000 ? 2 : 0 })}`;
 
+/* ---------- 메인 화면의 대화 목록 ---------- */
+/** 앱이 붙여 준 날짜 이름인가("2026. 12. 30. 오후 6:05:11"). 직접 지은 이름이 아니면 캐릭터 이름을 보임 */
+export const isAutoName = (name) => name.length < 45 && /\b(?:19|20)\d\d\b/.test(name) && /\d{1,2}:\d\d(?::\d\d)?/.test(name);
+export function roomTitle(row) {
+  const who = (row.character_name || '').trim();
+  const room = (row.name || '').trim();
+  if (!room || isAutoName(room)) return { title: who || '새 대화', of: '' };
+  return { title: room, of: !who || row.metadata?.group || room.includes(who) || who.includes(room) ? '' : who };
+}
+/** 마지막 메시지의 앞부분에서 이야기 글만 한 줄로. 루미버스가 280자까지만 주므로 닫히지 않은 꺾쇠도 걷어 냄 */
+export function roomLine(text, who = '') {
+  return String(text || '')
+    .replace(/<!--[\s\S]*?(?:-->|$)/g, ' ')
+    .replace(/<(think|thinking|reasoning|style|script|details|table|svg)\b[\s\S]*?(?:<\/\1\s*>|$)/gi, ' ')
+    .replace(/```[\s\S]*?(?:```|$)/g, ' ')
+    .replace(/<\/?[a-z][^>]*(?:>|$)/gi, ' ')
+    .replace(/!\[[^\]]*\]\([^)]*(?:\)|$)/g, ' ')
+    .replace(/\[([^\]]+)\]\([^)]*(?:\)|$)/g, '$1')
+    .replace(/\{\{\s*char\s*\}\}/gi, who)
+    .replace(/\{\{\s*user\s*\}\}(?:(를|는|가|와|야|랑|로)(?![가-힣]))?/gi, (_, end) => `당신${{ 를: '을', 는: '은', 가: '이', 와: '과', 야: '아', 랑: '이랑', 로: '으로' }[end] || ''}`)
+    .replace(/\{\{[^{}]*(?:\}\}|$)/g, ' ')
+    .replace(/^[ \t]*(?:[#>|]+|[-=*_]{3,})[ \t]*/gm, '')
+    .replace(/[*_~`]+/g, '')
+    .replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&')
+    .replace(/\s+/g, ' ').trim();
+}
+export function agoText(ms, now = Date.now()) {
+  const minutes = Math.floor((now - ms) / 6e4);
+  if (minutes < 1) return '방금';
+  if (minutes < 60) return `${minutes}분 전`;
+  if (minutes < 1440) return `${Math.floor(minutes / 60)}시간 전`;
+  if (minutes < 10080) return `${Math.floor(minutes / 1440)}일 전`;
+  const d = new Date(ms);
+  return d.getFullYear() === new Date(now).getFullYear() ? `${d.getMonth() + 1}월 ${d.getDate()}일` : `${d.getFullYear()}. ${d.getMonth() + 1}. ${d.getDate()}.`;
+}
+
 const cssText = (s) => `"${s.replace(/["\\\n\r\f]/g, (c) => `\\${c.codePointAt(0).toString(16)} `)}"`;
 
 /* ---------- 색 계산(포켓의 색 고르는 창) ---------- */
@@ -214,6 +252,26 @@ html body #mari-token-receipt[id] .tr-row[data-paper-pay="paper"] > .paper-ext-p
 html body #mari-token-receipt[id] [data-paper-pay="paper"] s{font-size:12px;font-weight:600;opacity:1;color:var(--p-muted)}
 #mari-token-receipt :is(.paper-ext-note,.paper-ext-again){word-break:keep-all}
 html body #mari-token-receipt[id] .tr-body > .paper-ext-again{display:block !important}
+/* 메인 화면의 대화 목록. 목록을 보는 동안 앱의 캐릭터 그림 칸은 지우지 않고 가려 두기만 함 */
+html[data-paper-home="list"] [data-component="LandingPageMain"] > :is([data-component="LandingPageChats"],:not([data-spindle-mount])){display:none !important}
+.paper-ext-home{margin:-2px 0 0;color:var(--lumiverse-text)}
+.paper-ext-home[hidden],.paper-ext-home [hidden]{display:none !important}
+.paper-ext-home-bar{display:flex;align-items:center;gap:6px;min-height:36px;padding:0 2px;font-size:13px;color:var(--lumiverse-text-muted)}
+.paper-ext-home-bar em{flex:1;font-style:normal;color:var(--p-rose,var(--lumiverse-primary));font-variant-numeric:tabular-nums}
+.paper-ext-home button{margin:0;border:0;background:none;color:inherit;font:inherit;cursor:pointer;-webkit-tap-highlight-color:transparent}
+.paper-ext-home-view{display:flex;align-items:center;gap:6px;height:36px;padding:0 2px 0 10px;font-size:12.5px}
+.paper-ext-home-view svg{width:16px;height:16px;flex:none}
+.paper-ext-room{display:flex;align-items:center;gap:13px;width:100%;min-height:74px;padding:9px 2px !important;border-top:1px solid var(--p-line-soft,var(--lumiverse-border)) !important;text-align:left}
+.paper-ext-room:active{background:var(--p-blush-soft,var(--lumiverse-primary-010))}
+.paper-ext-room > i{position:relative;flex:none;display:grid;place-items:center;width:44px;height:54px;border-radius:4px 10px 10px 4px;overflow:hidden;background:var(--p-blush,var(--lumiverse-primary-015));color:var(--p-rose,var(--lumiverse-primary));font-size:17px;font-style:normal}
+.paper-ext-room img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:50% 18%}
+.paper-ext-room > span{flex:1;min-width:0;display:block}
+.paper-ext-room b,.paper-ext-room small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.paper-ext-room b{font-size:16px;font-weight:700;letter-spacing:-.2px;line-height:1.35}
+.paper-ext-room b em{margin-left:7px;font-style:normal;font-weight:400;font-size:12.5px;color:var(--lumiverse-text-muted)}
+.paper-ext-room small{margin-top:3px;font-size:13px;line-height:1.4;color:var(--lumiverse-text-muted)}
+.paper-ext-room time{flex:none;align-self:flex-start;margin-top:6px;font-size:11.5px;color:var(--lumiverse-text-muted)}
+.paper-ext-home-none{margin:0;padding:34px 8px;border-top:1px solid var(--p-line-soft,var(--lumiverse-border));text-align:center;font-size:13.5px;line-height:1.7;color:var(--lumiverse-text-muted);word-break:keep-all}
 dialog.paper-ext-ask{position:fixed;inset:0;width:100%;max-width:none;height:100%;max-height:none;margin:0;padding:0;border:0;background:transparent;overflow:hidden;outline:none;overscroll-behavior:contain;touch-action:none}
 dialog.paper-ext-ask::backdrop{background:transparent}
 dialog.paper-ext-ask[open]{display:grid;place-items:center;background:var(--p-scrim,rgba(0,0,0,.42));animation:paper-ext-in .16s}
@@ -612,6 +670,7 @@ export function setup(ctx) {
   // hosts: 화면을 담은 칸들. 포켓 카드는 한 채팅에 여러 장이고 스크롤할 때 생겼다 없어지므로 늘 최신인 목록을 씀
   const shells = new Map(SHELLS.map((name) => [name, { sheet: null, roots: new Set(), hosts: name[0] === '#' ? () => [doc.getElementById(name.slice(1))] : ((list) => () => list)(doc.getElementsByTagName(name)) }]));
   let themed = false;
+  let boardStyled = false; // 테마에 게시판 관리 화면의 모양이 있는가(v29부터)
   const pull = (rules, host) => {
     const name = new RegExp(`(?<![\\w-])${host}((?:\\[[^\\]]*\\])*)(?![\\w-])`, 'g');
     let out = '';
@@ -629,6 +688,7 @@ export function setup(ctx) {
     let rules = [];
     try { rules = themeStyle()?.sheet?.cssRules || []; } catch { /* 읽을 수 없으면 입히지 않음 */ }
     themed = rules.length > 0 && getComputedStyle(html).getPropertyValue('--p-rose').trim() !== '';
+    boardStyled = themed && (themeStyle().textContent || '').includes('[data-paper-board');
     for (const [name, shell] of shells) {
       shell.sheet ||= new CSSStyleSheet();
       shell.sheet.replaceSync(`:host([${TOWN}]) .launcher{display:none !important;}\n${themed ? pull(rules, name) : ''}`);
@@ -672,6 +732,187 @@ export function setup(ctx) {
     // 채팅방이 아닌 화면에는 맨 윗줄이 없으므로, 거기서는 확장의 단추를 그대로 둠
     host?.toggleAttribute(TOWN, want && town.isConnected);
   };
+
+  /* ---------- 메인 화면의 대화 목록 ---------- */
+  // 앱의 메인 화면은 캐릭터마다 그림 한 장. 그 자리에 대화방을 하나씩 줄로 보임. 검색칸과 정렬, 숨긴 대화 단추는 앱의 것을 그대로 따름.
+  // 목록은 루미버스가 확장에 열어 둔 최근 대화 목록에서 읽으며, 화면에 보일 뿐 저장하지 않음. 못 읽으면 앱의 원래 화면을 그대로 둠
+  const HOME = 'data-paper-home';
+  const HOME_KEEP = 'paper-rosewood-home';
+  const HOME_PAGE = 60;
+  const GRID = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="6.6" height="7.6" rx="1.4"/><rect x="13.4" y="4" width="6.6" height="7.6" rx="1.4"/><rect x="4" y="14.600" width="6.600" height="5.400" rx="1.400"/><rect x="13.400" y="14.600" width="6.600" height="5.400" rx="1.400"/></svg>';
+  const LINES = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M9.500 6.500H20M9.500 12H20M9.500 17.500H20M4.500 6.500h.600M4.500 12h.600M4.500 17.500h.600"/></svg>';
+  const homeBox = make('section', 'paper-ext-home', { 'aria-label': '대화 목록' });
+  homeBox.innerHTML = '<div class="paper-ext-home-bar"><span></span><em></em><button type="button" class="paper-ext-home-view"></button></div><div class="paper-ext-rooms"></div><p class="paper-ext-home-none" hidden></p>';
+  const [homeBar, homeList, homeNone] = homeBox.children;
+  const [homeName, homeCount, homeView] = homeBar.children;
+  const homeEnd = make('div', 'paper-ext-home-end');
+  homeEnd.style.height = '1px';
+  homeBox.append(homeEnd);
+  const kept = () => { try { return localStorage.getItem(HOME_KEEP) === 'cards' ? 'cards' : 'list'; } catch { return 'list'; } };
+  const home = { on: false, view: kept(), rows: [], total: 0, ask: '', shown: '', run: 0, busy: false, failed: false, sort: 'recent', place: 0, timer: 0 };
+  const homeMain = () => doc.querySelector('[data-component="LandingPageMain"]');
+  const homeTools = () => doc.querySelector('[data-component="LandingPageTabs"]');
+  const homeSearch = () => homeTools()?.querySelector('input');
+  const homeAsk = () => ({ search: homeSearch()?.value.trim() || '', sort: home.sort, direction: homeTools()?.querySelector('.lucide-arrow-up') ? 'asc' : 'desc' });
+
+  function drawRooms() {
+    const { search } = JSON.parse(home.shown || '{}');
+    // 대화가 하나도 없으면 앱이 원래 보여 주던 첫 안내를 그대로 보임
+    const list = home.view === 'list' && !home.failed && !(home.shown && !search && !home.rows.length);
+    if (list) html.setAttribute(HOME, 'list'); else html.removeAttribute(HOME);
+    homeList.hidden = homeEnd.hidden = !list;
+    homeNone.hidden = !list || !home.shown || home.rows.length > 0;
+    homeBox.hidden = home.failed || (home.view === 'list' && !list);
+    homeName.textContent = list ? (search ? '찾은 대화' : '대화 목록') : '캐릭터별 보기';
+    homeCount.textContent = list && home.shown ? String(home.total) : '';
+    homeView.innerHTML = `${list ? GRID : LINES}<span>${list ? '그림으로' : '목록으로'}</span>`;
+    homeNone.textContent = '이 이름의 대화가 없어요. 대화 속 글은 검색칸 오른쪽의 말풍선 단추로 찾을 수 있어요.';
+    if (!list) return;
+    const now = Date.now();
+    homeList.replaceChildren(...home.rows.map((row) => {
+      const { title, of } = roomTitle(row);
+      const el = make('button', 'paper-ext-room', { type: 'button' });
+      el.dataset.room = row.id;
+      const face = ctx.dom.createElement('i', { 'aria-hidden': 'true' });
+      face.textContent = [...(row.character_name || title)][0] || '';
+      const src = row.character_image_id ? `images/${encodeURIComponent(row.character_image_id)}` : row.character_avatar_path ? `characters/${encodeURIComponent(row.character_id)}/avatar` : '';
+      if (src) {
+        const img = ctx.dom.createElement('img', { alt: '', loading: 'lazy', decoding: 'async' });
+        img.addEventListener('error', () => img.remove(), { once: true });
+        img.src = `/api/v1/${src}?size=sm`;
+        face.append(img);
+      }
+      const text = ctx.dom.createElement('span');
+      const name = ctx.dom.createElement('b');
+      name.textContent = title;
+      if (of) {
+        const who = ctx.dom.createElement('em');
+        who.textContent = of;
+        name.append(who);
+      }
+      const line = ctx.dom.createElement('small');
+      line.textContent = roomLine(row.last_message_preview, row.character_name) || (row.message_count ? '미리 볼 글이 없어요' : '아직 메시지가 없어요');
+      text.append(name, line);
+      const when = ctx.dom.createElement('time');
+      when.textContent = agoText((row.updated_at < 1e12 ? 1000 : 1) * row.updated_at, now);
+      el.append(face, text, when);
+      return el;
+    }));
+  }
+  async function readRooms(more) {
+    if (!home.on || home.view !== 'list' || (more && (home.busy || home.rows.length >= home.total))) return;
+    const ask = homeAsk();
+    const key = JSON.stringify(ask);
+    const run = ++home.run;
+    home.ask = key;
+    home.busy = true;
+    try {
+      const page = await ctx.chats.listRecent({ limit: HOME_PAGE, offset: more ? home.rows.length : 0, sort: ask.sort, direction: ask.direction, ...(ask.search ? { search: ask.search } : {}) });
+      if (stopped || run !== home.run) return;
+      const have = new Set(more ? home.rows.map((r) => r.id) : []);
+      home.rows = [...(more ? home.rows : []), ...page.data.filter((r) => r?.id && !have.has(r.id))];
+      home.total = more && !page.data.length ? home.rows.length : page.total;
+      home.shown = key;
+      home.failed = false;
+    } catch {
+      if (stopped || run !== home.run) return;
+      if (more) home.total = home.rows.length;
+      else home.failed = true;
+    } finally { if (run === home.run) home.busy = false; }
+    if (home.on) drawRooms();
+    if (!more && home.place) backToPlace();
+  }
+  /** 채팅에 다녀오면 보던 자리로. 앱이 제 그림 칸을 그리며 맨 위로 되돌리므로, 손대기 전까지 잠깐 지켜 줌 */
+  function backToPlace() {
+    const scroller = homeBox.closest('[data-component="LandingPage"]');
+    const place = home.place;
+    home.place = 0;
+    if (!scroller) return;
+    const hold = () => { if (scroller.scrollTop !== place) scroller.scrollTop = place; };
+    const stop = () => { scroller.removeEventListener('scroll', hold); scroller.removeEventListener('pointerdown', stop); scroller.removeEventListener('wheel', stop); };
+    scroller.addEventListener('scroll', hold);
+    scroller.addEventListener('pointerdown', stop, { passive: true });
+    scroller.addEventListener('wheel', stop, { passive: true });
+    setTimeout(stop, 1500);
+    hold();
+  }
+  const readSoon = (wait) => { clearTimeout(home.timer); home.timer = setTimeout(() => { void readRooms(); }, wait); };
+  function syncHome() {
+    // 검색칸이 없으면 다른 확장이 메인 화면을 통째로 맡은 것이므로 끼어들지 않음
+    const on = !!ctx.chats?.listRecent && !!homeMain() && !!homeSearch();
+    if (on && !homeMain().contains(homeBox)) ctx.ui.mount('landing_hero').append(homeBox);
+    if (on !== home.on) {
+      home.on = on;
+      if (!on) { html.removeAttribute(HOME); clearTimeout(home.timer); home.run++; home.busy = false; return; }
+      home.failed = false;
+      home.ask = '';
+      drawRooms();
+    }
+    if (on && home.view === 'list' && JSON.stringify(homeAsk()) !== home.ask) readSoon(home.ask ? 150 : 0);
+  }
+  offs.push(() => { clearTimeout(home.timer); home.run++; html.removeAttribute(HOME); homeBox.remove(); });
+  on(homeView, 'click', () => {
+    home.view = home.view === 'list' ? 'cards' : 'list';
+    try { if (home.view === 'cards') localStorage.setItem(HOME_KEEP, 'cards'); else localStorage.removeItem(HOME_KEEP); } catch { /* 저장이 막혀 있으면 이번에만 */ }
+    home.ask = '';
+    drawRooms();
+    if (home.view === 'list') void readRooms();
+  });
+  on(homeList, 'click', (e) => {
+    const id = e.target.closest('[data-room]')?.dataset.room;
+    if (!id) return;
+    home.place = homeBox.closest('[data-component="LandingPage"]')?.scrollTop || 0;
+    home.sort = 'recent'; // 채팅에 다녀오면 앱의 정렬도 처음으로 돌아감
+    Promise.resolve(ctx.host.surfaces.invoke({ kind: 'route', id: '/chat/:chatId' }, { chatId: id })).catch(() => { /* 막 지운 방이면 목록만 새로 읽음 */ void readRooms(); });
+  });
+  on(doc, 'input', (e) => { if (home.on && e.target === homeSearch()) readSoon(150); }, true);
+  on(doc, 'click', (e) => {
+    const pick = home.on && e.target instanceof Element && e.target.closest('[data-component="LandingPageTabs"] [role="menuitemradio"]');
+    if (pick) home.sort = ['recent', 'name', 'created'][[...pick.parentElement.children].indexOf(pick)] || 'recent';
+    if (pick) schedule();
+  }, true);
+  const homeMore = new IntersectionObserver((seen) => { if (seen.some((x) => x.isIntersecting)) void readRooms(true); }, { rootMargin: '400px' });
+  homeMore.observe(homeEnd);
+  offs.push(() => homeMore.disconnect());
+  // 숨긴 대화 창이나 이름 바꾸기 창을 닫았을 때, 대화가 지워졌을 때 다시 읽음
+  offs.push(ctx.state.subscribe('ui.activeModal', () => { if (home.on) readSoon(250); }));
+  for (const type of ['CHAT_DELETED', 'CHARACTER_EDITED']) offs.push(ctx.events.on(type, () => { if (home.on) readSoon(200); }));
+
+  /* ---------- 익명 커뮤니티의 게시판: 관리 단추 모아 두기 ---------- */
+  // 게시판에 'list'를 적어 두면 테마가 관리 단추들을 숨기고, 톱니를 누르면 'tools'로 바꿔 그 단추들만 한 화면에 보임.
+  // 확장의 단추를 새로 만들거나 옮기지 않음. 관리 화면에서 톱니를 한 번 더 누르면 확장의 원래 설정이 열림. 테마에 이 모양이 없으면 아무것도 하지 않음
+  const BOARD = 'data-paper-board';
+  const boards = new WeakSet();
+  const setBoard = (host, to) => { if (host.getAttribute(BOARD) !== to) host.setAttribute(BOARD, to); };
+  const onBoard = (host, root, e) => {
+    const now = host.getAttribute(BOARD);
+    const el = e.target instanceof Element ? e.target : null;
+    if (!now || !el || !root.querySelector('.app[data-view="list"]')) return;
+    const act = el.closest('[data-act]')?.dataset.act;
+    if (now === 'list') {
+      if (act !== 'settings' || !el.closest('.top-row')) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      // 저장한 글과 RP 소재 탭에는 새 글 받기가 없으므로 첫 탭에서 엶
+      if (!root.querySelector('.scroll > .tools')) root.querySelector('.tabs [data-act="tab"][data-i="0"]')?.click();
+      setBoard(host, 'tools');
+    } else if (el.closest('.tb-gap') || ['settings', 'generate', 'compose', 'pick-room', 'close-app'].includes(act)) setBoard(host, 'list');
+  };
+  const syncBoard = () => {
+    const host = townHost();
+    const root = host?.shadowRoot;
+    if (!root) return;
+    if (!themed || !boardStyled) return host.removeAttribute(BOARD);
+    if (!host.hasAttribute(BOARD)) setBoard(host, 'list');
+    if (boards.has(root)) return;
+    boards.add(root);
+    on(root, 'click', (e) => onBoard(host, root, e), true);
+    // 창을 닫으면 다음에 열 때 다시 글 목록부터
+    const closed = new MutationObserver(() => { if (host.hasAttribute(BOARD) && !root.querySelector('.app')) setBoard(host, 'list'); });
+    closed.observe(root, { subtree: true, attributes: true, attributeFilter: ['hidden'] });
+    offs.push(() => closed.disconnect());
+  };
+
   readTheme();
   themeWatch.observe(doc.head, { childList: true, subtree: true, characterData: true });
   offs.push(() => themeWatch.disconnect());
@@ -688,6 +929,8 @@ export function setup(ctx) {
     tidyBill();
     dress();
     syncTown();
+    syncBoard();
+    syncHome();
     pushValues();
   }
   const schedule = () => {
@@ -697,7 +940,7 @@ export function setup(ctx) {
     waiting = true;
     setTimeout(sync, 120);
   };
-  const ours = (node) => (node.nodeType === 1 ? node : node.parentElement)?.closest('.paper-ext-meta,.paper-ext-tools');
+  const ours = (node) => (node.nodeType === 1 ? node : node.parentElement)?.closest('.paper-ext-meta,.paper-ext-tools,.paper-ext-home');
   const observer = new MutationObserver((records) => {
     let relevant = false;
     let bill = false;
@@ -1518,11 +1761,12 @@ export function setup(ctx) {
     closeAsk();
     stopped = true;
     townHost()?.removeAttribute(TOWN);
+    townHost()?.removeAttribute('data-paper-board');
     town.remove();
     undress();
     for (const off of offs.splice(0).reverse()) { try { off(); } catch { /* 이미 정리됨 */ } }
     html.removeAttribute(FLAG);
-    for (const el of doc.querySelectorAll('.paper-ext-meta,.paper-ext-tools,.paper-ext-town,.paper-ext-paid,.paper-ext-usd,.paper-ext-note,.paper-ext-again')) el.remove();
+    for (const el of doc.querySelectorAll('.paper-ext-meta,.paper-ext-tools,.paper-ext-town,.paper-ext-paid,.paper-ext-usd,.paper-ext-note,.paper-ext-again,.paper-ext-home')) el.remove();
     for (const el of doc.querySelectorAll('[data-paper-pay]')) el.removeAttribute('data-paper-pay');
     for (const el of doc.querySelectorAll('[data-paper-swipe]')) el.removeAttribute('data-paper-swipe');
     for (const el of doc.querySelectorAll('[data-paper-model]')) el.removeAttribute('data-paper-model');
