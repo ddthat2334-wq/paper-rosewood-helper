@@ -1,6 +1,7 @@
 /* Paper Rosewood 도우미 (루미버스 확장 프로그램, 화면 쪽 코드만 있음)
    - 입력한 글자 수와 별표(*) 단추, AI 답변 글자 수와 날짜
-   - 새 응답을 만들기 전에 확인 창: 옆으로 밀기, 화살표 길게 누르기, + 메뉴의 재생성
+   - 새 응답은 + 메뉴의 재생성으로만 만들고, 만들기 전에 확인 창을 띄움. 본문에서 옆으로 밀기, 화살표, 길게 누르기,
+     자판으로는 있던 응답 사이만 오가고 새로 만들지 않음
    - + 메뉴의 재생성을 눌러도 원래 답변을 지우지 않고 새 응답을 하나 더하게 함
    - 이어쓰기 전에 고르는 창: 마지막 답변 끝에 붙일지, 새 답변으로 이어 갈지
    - 토큰 영수증 확장의 화면에서 모델 이름을 짧게 보임(그 확장의 파일, 계산, 설정은 건드리지 않음)
@@ -304,6 +305,7 @@ html[data-paper-home="list"] [data-component="LandingPageMain"] > :is([data-comp
 .paper-ext-room small{margin-top:3px;font-size:13px;line-height:1.4;color:var(--lumiverse-text-muted)}
 .paper-ext-room time{flex:none;align-self:flex-start;margin-top:6px;font-size:11.5px;color:var(--lumiverse-text-muted)}
 .paper-ext-home-none{margin:0;padding:34px 8px;border-top:1px solid var(--p-line-soft,var(--lumiverse-border));text-align:center;font-size:13.5px;line-height:1.7;color:var(--lumiverse-text-muted);word-break:keep-all}
+[data-component="SwipeControls"][data-paper-swipe~="gen"]>[class*="_next_"]{visibility:hidden!important;pointer-events:none!important}
 dialog.paper-ext-ask{position:fixed;inset:0;width:100%;max-width:none;height:100%;max-height:none;margin:0;padding:0;border:0;background:transparent;overflow:hidden;outline:none;overscroll-behavior:contain;touch-action:none}
 dialog.paper-ext-ask::backdrop{background:transparent}
 dialog.paper-ext-ask[open]{display:grid;place-items:center;background:var(--p-scrim,rgba(0,0,0,.42));animation:paper-ext-in .16s}
@@ -521,7 +523,6 @@ export function setup(ctx) {
     const n = numbers(next.closest('[data-component="SwipeControls"]'));
     return !n || n.now >= n.all;
   };
-  const isLatest = (next) => next?.closest('[data-message-id]')?.dataset.messageId === ctx.messages.getLatestMessageId();
 
   const dates = new Map();
   const readDates = () => {
@@ -1736,6 +1737,7 @@ export function setup(ctx) {
 
   let ask = null;
   let skip = false;
+  let pass = null; // 확인을 거친 재생성에 주는 표: 어느 답변인지와 언제까지인지. 요청 하나가 지나가면 없어짐
   let lastTap = null; // 마지막으로 누른 자리
   on(window, 'pointerdown', (e) => { if (!ask) lastTap = { x: e.clientX, y: e.clientY, at: performance.now() }; }, true);
   const press = (button, init) => {
@@ -1847,14 +1849,6 @@ export function setup(ctx) {
   }
 
   const KEEPS = '지금 답변은 남겨 두고 새 응답을 더 만듭니다.';
-  const askNew = (id) => openAsk(KEEPS, () => {
-    const next = doc.querySelector(`${CARD}[data-message-id="${CSS.escape(id)}"] ${NEXT}`);
-    if (next && !next.disabled && makesNew(next)) press(next);
-  });
-  const askBehind = (id) => openAsk('지금 응답은 그대로 두고, 새로운 응답을 뒤에서 생성합니다.', () => {
-    const next = doc.querySelector(`${CARD}[data-message-id="${CSS.escape(id)}"] ${NEXT}`);
-    if (next && !next.disabled && isLatest(next)) press(next, { ctrlKey: true });
-  });
   /* 메뉴의 재생성: 앱은 마지막 답변을 만들어 둔 응답까지 모두 지우고 새로 씀. 대신 그 답변의 화살표를 눌러, 원래 답변을 남긴 채 새 응답을 하나 더함 */
   const pause = (ms) => new Promise((done) => { setTimeout(done, ms); });
   const nextIn = (id) => doc.querySelector(`${CARD}[data-message-id="${CSS.escape(id)}"] ${NEXT}`);
@@ -1874,7 +1868,7 @@ export function setup(ctx) {
     if (!next) { openAsk('마지막 답변의 화살표를 찾지 못했어요. 확인을 누르면 지금 답변을 지우고 새로 씁니다.', () => { if (still()) pressRegen(); }); return; }
     // 화살표는 마지막 응답에서만 새로 만들므로, 앞의 응답을 보고 있었으면 먼저 마지막까지 넘김
     while (next && still() && !next.disabled) {
-      if (makesNew(next)) { press(next); return; }
+      if (makesNew(next)) { pass = { id, till: performance.now() + 60000 }; press(next); return; }
       const before = shown(next);
       press(next);
       for (let i = 0; next && shown(next) === before && i < 60 && still(); i++) { await pause(50); next = nextIn(id); }
@@ -1890,69 +1884,114 @@ export function setup(ctx) {
     return true;
   };
 
-  const hold = { timer: 0, x: 0, y: 0, fired: false };
-  const endHold = () => { clearTimeout(hold.timer); hold.timer = 0; };
-  offs.push(endHold);
+  /* ---------- 본문에서는 새 응답을 만들지 않음 ----------
+     앱은 마지막 답변의 마지막 응답에서 "다음"을 하면 새 응답을 만듦. 다음으로 가는 길은 화살표, 길게 누르기, 왼쪽으로 밀기, 자판 네 가지.
+     있던 응답 사이를 오가는 것은 그대로 두고, 새로 만들어지는 때만 조용히 막음 */
   const stop = (e) => { e.preventDefault(); e.stopImmediatePropagation(); };
   const nextOf = (e) => (e.target instanceof Element ? e.target.closest(NEXT) : null);
+  /** 이 답변에서 "다음"이 새 응답이 되는가. 화면의 번호와 앱의 기록 가운데 하나라도 그렇다고 하면 그렇다고 봄 */
+  const atEnd = (card) => {
+    if (!card) return true;
+    const controls = card.querySelector('[data-component="SwipeControls"]');
+    const n = controls && numbers(controls);
+    if (controls && (!n || n.now >= n.all)) return true;
+    const last = ctx.messages.getRecent(1).at(-1);
+    return !!last && last.id === card.dataset.messageId && last.is_user !== true && !((last.swipe_id ?? 0) < (last.swipes?.length ?? 0) - 1);
+  };
 
-  on(window, 'pointerdown', (e) => {
-    endHold();
-    hold.fired = false;
-    const next = nextOf(e);
-    if (!next || next.disabled || appAsks || e.pointerType !== 'touch' || !e.isPrimary || !isLatest(next)) return;
-    e.stopPropagation(); // 앱의 길게 누르기 대신 아래 시계를 씀
-    const id = next.closest('[data-message-id]').dataset.messageId;
-    hold.x = e.clientX;
-    hold.y = e.clientY;
-    hold.timer = setTimeout(() => { hold.timer = 0; hold.fired = true; askBehind(id); }, 450);
-  }, true);
-  on(window, 'pointermove', (e) => { if (hold.timer && Math.hypot(e.clientX - hold.x, e.clientY - hold.y) > 10) endHold(); }, true);
-  on(window, 'pointerup', endHold, true);
-  on(window, 'pointercancel', endHold, true);
-
+  // 화살표를 길게 누르면 앱이 뒤에서 새 응답을 만듦. 누르기 시작한 것을 앱이 모르게 해서, 길게 눌러도 그냥 한 번 누른 것이 되게 함
+  on(window, 'pointerdown', (e) => { if (e.pointerType === 'touch' && nextOf(e)) e.stopPropagation(); }, true);
   on(window, 'click', (e) => {
     if (skip) return;
     if (e.target instanceof Element && e.target.closest(CONT)) { if (askContinue()) stop(e); return; }
     if (e.target instanceof Element && e.target.closest(REGEN)) { if (askRegen()) stop(e); return; }
-    if (appAsks) return;
     const next = nextOf(e);
-    if (next) {
-      if (hold.fired) { hold.fired = false; stop(e); return; }
-      const id = next.closest('[data-message-id]')?.dataset.messageId;
-      if ((e.ctrlKey || e.metaKey) && isLatest(next)) { stop(e); askBehind(id); }
-      else if (makesNew(next)) { stop(e); askNew(id); }
-    }
+    if (next && (e.ctrlKey || e.metaKey || atEnd(next.closest('[data-message-id]')))) stop(e);
   }, true);
 
-  // 옆으로 밀기: 앱이 밀기로 받아들인 움직임(움직임을 막아 둠)만 보고, 새 응답이 만들어질 때만 가로챔
-  let swipe = null;
+  // 옆으로 밀기: 앱은 10px만 옆으로 움직여도 빠르기만 하면 민 것으로 보므로, 톡 누르다 손끝이 밀린 것도 여기에 들어감.
+  // 글이 아직 구르는 동안에는 브라우저가 손가락의 움직임을 "막을 수 없는 것"으로 알려 주는데 앱은 그것도 받아들임. 그래서 막혔는지는 보지 않고 움직인 자리만 봄
+  let slide = null;
   on(window, 'touchstart', (e) => {
-    swipe = null;
-    if (e.touches.length !== 1 || appAsks || !(e.target instanceof Element)) return;
+    slide = null;
+    if (e.touches.length !== 1 || !(e.target instanceof Element)) return;
     const card = e.target.closest(`${CARD}[data-message-id]`);
-    const next = card?.querySelector(NEXT);
-    if (!next || next.disabled || !makesNew(next)) return;
-    swipe = { id: card.dataset.messageId, x: e.touches[0].clientX, now: e.touches[0].clientX, at: Date.now(), taken: false };
+    if (!card || card.dataset.part === 'user') return;
+    const { clientX: x, clientY: y } = e.touches[0];
+    slide = { card, x, y, now: x, side: false };
   }, { capture: true, passive: true });
   on(window, 'touchmove', (e) => {
-    if (!swipe) return;
-    if (e.touches.length !== 1) { swipe = null; return; }
-    if (e.defaultPrevented) { swipe.taken = true; swipe.now = e.touches[0].clientX; }
-  }, { passive: true });
+    if (!slide) return;
+    if (e.touches.length !== 1) { slide = null; return; }
+    slide.now = e.touches[0].clientX;
+    const dx = Math.abs(slide.now - slide.x);
+    const dy = Math.abs(e.touches[0].clientY - slide.y);
+    if (dx + dy >= 8 && dx >= dy * 0.8) slide.side = true;
+  }, { capture: true, passive: true });
   on(window, 'touchend', (e) => {
-    const s = swipe;
-    swipe = null;
-    if (!s?.taken || e.touches.length) return;
-    const moved = s.now - s.x;
-    const speed = Math.abs(moved) / Math.max(1, Date.now() - s.at);
-    if (moved >= 0 || (Math.abs(moved) < 50 && speed < 0.3)) return;
+    const s = slide;
+    slide = null;
+    if (!s?.side || e.touches.length || s.now >= s.x || !atEnd(s.card)) return;
     e.stopImmediatePropagation();
     // 앱에는 "손가락이 떨어졌다" 대신 "취소됐다"고 알려서, 밀던 상태가 남지 않게 함
     e.target.dispatchEvent(new TouchEvent('touchcancel', { bubbles: true, cancelable: false, touches: [], targetTouches: [], changedTouches: [...e.changedTouches] }));
-    askNew(s.id);
   }, { capture: true, passive: true });
-  on(window, 'touchcancel', () => { swipe = null; }, { capture: true, passive: true });
+  on(window, 'touchcancel', () => { slide = null; }, { capture: true, passive: true });
+
+  // 자판: 앱은 → 로 다음 응답, Ctrl+→ 와 화살표 위의 Ctrl+Enter 로 뒤에서 새 응답을 만듦.
+  // → 는 메뉴와 창에서도 쓰므로 그쪽이 다 받은 뒤, 앱의 단축키(document)에 닿기 바로 앞에서만 막음
+  on(window, 'keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && nextOf(e)) stop(e); }, true);
+  on(html, 'keydown', (e) => {
+    if (e.key !== 'ArrowRight' || e.defaultPrevented || e.altKey) return;
+    const at = doc.activeElement;
+    if (at && (at.tagName === 'INPUT' || at.tagName === 'TEXTAREA' || at.isContentEditable)) return; // 앱도 글 쓰는 칸에서는 움직이지 않음
+    if (!ctx.getActiveChat().chatId) return;
+    const last = ctx.messages.getRecent(1).at(-1);
+    if (!last || last.is_user === true) return;
+    const card = doc.querySelector(`${CARD}[data-message-id="${CSS.escape(last.id)}"]`);
+    if (e.shiftKey && !card?.matches(':hover')) return; // Shift는 마우스를 올려 둔 답변을 넘김
+    if (e.ctrlKey || e.metaKey || !((last.swipe_id ?? 0) < (last.swipes?.length ?? 0) - 1)) e.stopPropagation();
+  });
+
+  /* 마지막 문: 위의 네 가지 말고 다른 길로 새 응답이 시작되더라도, 본문을 만진 뒤 5초 동안에는 앱이 보내려는 새 응답 요청을 돌려보냄.
+     메뉴에서 확인을 누른 재생성은 표(pass)가 있어 지나가고, 보내기, 이어쓰기, 대신 쓰기 같은 다른 요청은 손대지 않음.
+     window.fetch를 늘 바꿔 두면 같은 일을 하는 다른 확장(번역)이 꺼질 때 제 것을 거두지 못하므로, 그 5초 동안만 걸었다가 원래대로 돌려놓음 */
+  const isNewReply = (input, init) => {
+    if (typeof init?.body !== 'string' || !/\/api\/v1\/generate\/?(?:[?#]|$)/.test(typeof input === 'string' ? input : input?.url || String(input))) return null;
+    try {
+      const body = JSON.parse(init.body);
+      return body?.generation_type === 'swipe' ? body : null;
+    } catch { return null; }
+  };
+  let door = null;
+  const openDoor = () => {
+    if (!door) return;
+    clearTimeout(door.timer);
+    door.shut = false;
+    if (window.fetch === door.gate) window.fetch = door.sent;
+    door = null;
+  };
+  const shutDoor = () => {
+    if (door && window.fetch === door.gate) {
+      clearTimeout(door.timer);
+      door.timer = setTimeout(openDoor, 5000);
+      return;
+    }
+    openDoor();
+    const mine = { sent: window.fetch, shut: true, timer: setTimeout(openDoor, 5000) };
+    mine.gate = function fetch(input, init) {
+      const body = mine.shut ? isNewReply(input, init) : null;
+      if (body && pass && pass.id === body.message_id && performance.now() < pass.till) pass = null;
+      else if (body) return Promise.resolve(new Response(JSON.stringify({ error: '새 응답은 메뉴의 재생성으로만 만들어요.' }), { status: 409, headers: { 'Content-Type': 'application/json' } }));
+      return Reflect.apply(mine.sent, window, arguments);
+    };
+    door = mine;
+    window.fetch = mine.gate;
+  };
+  offs.push(openDoor);
+  offs.push(ctx.events.on('GENERATION_STARTED', () => { pass = null; }));
+  const touched = (e) => { if (e.isTrusted && e.target instanceof Element && e.target.closest(CARD)) shutDoor(); };
+  for (const type of ['pointerdown', 'pointerup', 'touchend', 'keydown']) on(window, type, touched, { capture: true, passive: true });
 
   offs.push(ctx.state.subscribe('chat.active', () => {
     if (ask && ask.chat !== ctx.getActiveChat().chatId) closeAsk();
