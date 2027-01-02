@@ -8,7 +8,7 @@
    - 전체 턴수와 모델 이름을 테마에 정확하게 알려 줌
    - 위로 올려 읽는 동안 지난 메시지의 높이가 늦게 바뀌어도 읽던 자리를 지켜 줌
    - 익명 커뮤니티와 사이드 스토리 확장의 화면에 테마의 색과 글꼴이 닿게 하고, 본문 위에 뜨던 커뮤니티 단추를
-     맨 윗줄의 작은 아이콘으로 옮김(그 확장들의 파일, 기능, 설정은 건드리지 않음)
+     채팅방 맨 윗줄의 작은 아이콘으로 옮김. 메인 화면에는 단추를 띄우지 않음(그 확장들의 파일, 기능, 설정은 건드리지 않음)
    - 메인 화면에 대화방 목록을 바로 보임. 캐릭터 그림으로 보는 원래 화면은 단추 하나로 돌아감
    - 서랍의 많은 메뉴를 한 화면에 종류별로 펼쳐 고르게 하고, 윗줄에는 최근에 쓴 메뉴를 둠(앱의 탭을 대신 눌러 줄 뿐, 없애거나 옮기지 않음)
    - 익명 커뮤니티의 게시판에서 관리 단추들을 한 화면에 모아 두고 평소에는 글만 보이게 함
@@ -765,8 +765,9 @@ export function setup(ctx) {
       townSlot ||= ctx.ui.mount('chat_header_left');
       if (town.parentElement !== townSlot) townSlot.append(town);
     } else town.remove();
-    // 채팅방이 아닌 화면에는 맨 윗줄이 없으므로, 거기서는 확장의 단추를 그대로 둠
-    host?.toggleAttribute(TOWN, want && (town.isConnected || (narrow.matches && !!ctx.state.get('ui.drawer')?.open)));
+    // 떠 있는 단추는 어느 화면에서나 감춤. 메인 화면에서는 제목과 목록을 가리므로 아이콘도 따로 두지 않음.
+    // 거기서 커뮤니티를 열 때는 메뉴의 커뮤니티 탭을 쓰면 됨(확장에 원래 있는 길)
+    host?.toggleAttribute(TOWN, want);
   };
 
   /* ---------- 메인 화면의 대화 목록 ---------- */
@@ -1089,7 +1090,6 @@ export function setup(ctx) {
     menuModal = id;
   }));
   offs.push(ctx.state.subscribe('ui.drawer', (now) => {
-    syncTown(); // 서랍이 열려 있는 동안에는 떠 있는 커뮤니티 단추가 메뉴를 가리지 않게
     if (!menu.look) return;
     const byHand = now?.open && performance.now() - menu.tapped < 600;
     menu.tapped = 0;
